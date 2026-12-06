@@ -64,3 +64,8 @@ This follow-up changes documentation and command help only. Spec/source inspecti
 - [x] Refresh interactive preview and confirm saved Page readback.
 
 Local testing hold lifted by renewed request; no production action authorized.
+
+### TASK-SOUND-001 — Exact custom event support
+
+**References:** REQ-SOUND-001
+**Evidence:** Existing enum-only paths reject reviewed enthusia_theme events. Custom routing regressions and the full local build passed; see docs/evidence/exact-reviewed-sounds.md. Preserve installed TEST feature commits in a separate combined TEST branch; source PR remains focused.
