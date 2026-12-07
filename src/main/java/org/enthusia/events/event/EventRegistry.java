@@ -101,6 +101,16 @@ public final class EventRegistry {
             Map.entry(EventType.SPEEDBUILDERS, "Speedbuilders")
     ));
 
+    /**
+     * The canonical display name for a type, whether or not the type is in
+     * the enabled list: views that list every type (the browse GUI) must
+     * spell Speedbuilders like everything else instead of falling back to
+     * the raw enum constant (G-1).
+     */
+    public String displayNameFor(EventType type) {
+        return displayName(type);
+    }
+
     private String displayName(EventType type) {
         String explicit = DISPLAY_NAMES.get(type);
         if (explicit != null) {

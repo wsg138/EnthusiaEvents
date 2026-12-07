@@ -173,7 +173,10 @@ public final class KitVoteListener implements Listener {
         if (kitService.selectKit(event.getPlayer(), kitName)) {
             syncTallySession();
             localVotes.put(event.getPlayer().getUniqueId(), kitName.toLowerCase(Locale.ROOT));
-            plugin.messages().send(event.getPlayer(), "kit-selected", java.util.Map.of("kit", kitName));
+            // The PDC carries the lowercase kit key; the confirmation must
+            // show the kit's display name like every other kit message (FIX-7).
+            String displayName = kitService.kit(kitName).map(EventKitService.EventKit::name).orElse(kitName);
+            plugin.messages().send(event.getPlayer(), "kit-selected", java.util.Map.of("kit", displayName));
         }
     }
 

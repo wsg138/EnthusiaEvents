@@ -67,9 +67,9 @@ public final class EventToolsGui implements Listener {
     private String displayName(EventType type) {
         EventDefinition definition = plugin.eventRegistry().definition(type);
         if (definition != null) return definition.displayName();
-        // No derived names (audit C3): show the raw constant so a missing
-        // registry entry is obvious instead of silently misspelled.
-        return type.name();
+        // Types outside the enabled list (Speedbuilders) still get their
+        // canonical display name from the registry's name map (G-1).
+        return plugin.eventRegistry().displayNameFor(type);
     }
     public void browse(Player player) {
         Inventory inv = inventory(new View("browse", null, 0, 0), GuiStyle.title("Events • Browse"));
@@ -150,6 +150,9 @@ public final class EventToolsGui implements Listener {
             inv.setItem(i % CONTENT_SLOTS, readinessItem(map, type));
         }
         if (list.isEmpty()) inv.setItem(22, item(Material.BARRIER, "No saved maps", List.of("Create with /ee map create " + type + " <mapId>.")));
+        // Every other view has a way out; readiness needs Back and Close too (FIX-6).
+        inv.setItem(ACTION_SLOT, item(Material.ARROW, "Event details", List.of("Click to return")));
+        inv.setItem(CLOSE_SLOT, GuiStyle.closeButton(plugin));
         pagination(inv, selectedPage, maxPage); player.openInventory(inv);
     }
     private ItemStack readinessItem(EventMap map, EventType type) {
@@ -183,6 +186,7 @@ public final class EventToolsGui implements Listener {
         inv.setItem(48, item(Material.COMPARATOR, "Limits (0 = unlimited)", List.of("Armor: " + caps.maxArmor(),
                 "Weapons: " + caps.maxWeapons(), "Total entries: " + caps.maxTotal(), "Edits blocked during events.")));
         inv.setItem(ACTION_SLOT, item(Material.CHEST, sample ? "Back to table" : "Sample roll", List.of("Preview only; items cannot be taken.")));
+        inv.setItem(CLOSE_SLOT, GuiStyle.closeButton(plugin));
         pagination(inv, selectedPage, maxPage); player.openInventory(inv);
     }
     private void fillSample(Inventory inv, EventType type, int tier) {
@@ -213,7 +217,8 @@ public final class EventToolsGui implements Listener {
     }
     private void navigate(Player player, View view, int slot) {
         if (!player.isOnline()) return;
-        if (slot == CLOSE_SLOT && (view.kind.equals("browse") || view.kind.equals("schedule") || view.kind.equals("details"))) {
+        // Every view now places the shared Close button at CLOSE_SLOT (FIX-6).
+        if (slot == CLOSE_SLOT) {
             player.closeInventory();
             return;
         }
@@ -221,7 +226,8 @@ public final class EventToolsGui implements Listener {
             case "browse" -> navigateBrowse(player, slot);
             case "loot", "sample" -> navigateLoot(player, view, slot);
             case "readiness" -> {
-                if (isPageSlot(slot)) readiness(player, view.type, nextPage(view, slot));
+                if (slot == ACTION_SLOT) details(player, view.type);
+                else if (isPageSlot(slot)) readiness(player, view.type, nextPage(view, slot));
             }
             default -> navigateDetails(player, view, slot);
         }

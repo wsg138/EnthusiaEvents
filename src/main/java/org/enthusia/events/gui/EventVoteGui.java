@@ -15,6 +15,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.enthusia.events.EnthusiaEventsPlugin;
+import org.enthusia.events.command.PendingStartConfirmations;
 import org.enthusia.events.event.EventDefinition;
 import org.enthusia.events.event.EventManager;
 import org.enthusia.events.event.EventPhase;
@@ -31,9 +32,15 @@ import java.util.concurrent.ConcurrentHashMap;
 @SuppressWarnings("PMD.NPathComplexity")
 public final class EventVoteGui {
 
+    /** Same window the command path gives a player to confirm a paid start. */
+    private static final long START_CONFIRM_WINDOW_MILLIS = 10_000L;
+
     private final EnthusiaEventsPlugin plugin;
     private final EventManager eventManager;
     private final NamespacedKey eventTypeKey;
+    /** Paid starts from the GUI need the same informed confirm as /event start (FIX-1). */
+    private final PendingStartConfirmations startConfirmations =
+            new PendingStartConfirmations(START_CONFIRM_WINDOW_MILLIS);
     /** Last vote this GUI recorded per player; EventManager keeps the real tally private. */
     private final Map<UUID, EventType> lastVotes = new ConcurrentHashMap<>();
     private UUID lastVoteSessionId;
@@ -59,20 +66,30 @@ public final class EventVoteGui {
         }
         int size = choices.size() <= 18 ? 27 : 54;
         Inventory inventory = Bukkit.createInventory(new StartHolder(), size, GuiStyle.title("Start Event"));
+        populateStart(inventory, player, null);
+        player.openInventory(inventory);
+    }
+
+    /** (Re)build the start items; the armed event (if any) renders in its confirm state. */
+    private void populateStart(Inventory inventory, Player player, EventType armed) {
         GuiStyle.fill(inventory);
+        List<EventDefinition> choices = plugin.eventRegistry().all();
         double cost = eventManager.manualStartCost(player, false);
+        int size = inventory.getSize();
         int slot = 0;
         for (EventDefinition definition : choices) {
             if (slot >= size - 9) {
                 break;
             }
             String unavailable = unavailableReason(definition.type());
+            boolean isArmed = definition.type() == armed;
             inventory.setItem(slot++, unavailable == null
-                    ? eventItem(definition, "Click to start this event.", cost)
+                    ? eventItem(definition, isArmed
+                            ? plugin.messages().get("start-gui-confirm-click")
+                            : "Click to start this event.", cost, isArmed)
                     : unavailableItem(definition, unavailable));
         }
         inventory.setItem(size - 5, GuiStyle.closeButton(plugin));
-        player.openInventory(inventory);
     }
 
     /** Null when the event can be started; otherwise the messages.yml key explaining why not. */
@@ -160,6 +177,20 @@ public final class EventVoteGui {
             if (definition == null || unavailableReason(eventType) != null) {
                 return;
             }
+            // Match the command path's informed confirm (FIX-1): the first
+            // click on a paid start only shows the price and arms the item;
+            // a second click on the same event inside the window charges.
+            double cost = eventManager.manualStartCost(player, false);
+            if (cost > 0.0D && !startConfirmations.tryConfirm(
+                    player.getUniqueId(), eventType, System.currentTimeMillis())) {
+                plugin.messages().send(player, "event-start-confirm-gui", Map.of(
+                        "event", definition.displayName(),
+                        "amount", MoneyFormat.format(cost),
+                        "seconds", String.valueOf(START_CONFIRM_WINDOW_MILLIS / 1000L)
+                ));
+                populateStart(event.getInventory(), player, eventType);
+                return;
+            }
             player.closeInventory();
             if (!eventManager.startManualVote(player, definition, false)) {
                 plugin.messages().send(player, "event-start-failed", Map.of(
@@ -220,10 +251,14 @@ public final class EventVoteGui {
         return item;
     }
 
-    private ItemStack eventItem(EventDefinition definition, String action, double cost) {
+    private ItemStack eventItem(EventDefinition definition, String action, double cost, boolean armed) {
         ItemStack item = new ItemStack(definition.icon());
         ItemMeta meta = item.getItemMeta();
         meta.setDisplayName(ChatColor.YELLOW + definition.displayName());
+        if (armed) {
+            meta.addEnchant(Enchantment.UNBREAKING, 1, true);
+            meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
+        }
         String costLine = cost > 0.0D
                 ? ChatColor.GOLD + "Cost: " + ChatColor.WHITE + "$"
                         + MoneyFormat.format(cost) + ChatColor.GOLD + " to start"

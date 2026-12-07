@@ -5437,11 +5437,18 @@ public final class EventGameplayListener implements Listener {
                 player.sendMessage(plugin.messages().prefix() + ChatColor.RED + "You already own permanent shears.");
                 return;
             }
+            // Shears cannot stack, so a full inventory has nowhere to put
+            // them: refuse before charging instead of taking the currency
+            // and silently voiding the item (FIX-2).
+            if (player.getInventory().firstEmpty() == -1) {
+                player.sendMessage(plugin.messages().prefix() + ChatColor.RED + "Your inventory is full.");
+                return;
+            }
             removeCurrency(player, currency, cost);
             bedWarsHasShears.put(player.getUniqueId(), true);
             ItemStack shears = new ItemStack(Material.SHEARS);
             applyBedWarsItemUpgrades(player, shears);
-            player.getInventory().addItem(shears);
+            dropBedWarsLeftovers(player, player.getInventory().addItem(shears));
             player.sendMessage(plugin.messages().prefix() + ChatColor.GREEN + "Purchased Permanent Shears.");
             player.playSound(player.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8F, 1.4F);
             player.openInventory(createBedWarsItemShop(player));
@@ -5461,6 +5468,13 @@ public final class EventGameplayListener implements Listener {
                 player.sendMessage(plugin.messages().prefix() + ChatColor.RED + "You must buy the previous tier first.");
                 return;
             }
+            // The old tool is removed below, which frees its slot; the only
+            // way the new tool cannot fit is a full inventory with no old
+            // tool in it. Refuse before charging in that case (FIX-2).
+            if (player.getInventory().firstEmpty() == -1 && !holdsBedWarsTool(player, isPickaxe)) {
+                player.sendMessage(plugin.messages().prefix() + ChatColor.RED + "Your inventory is full.");
+                return;
+            }
             removeCurrency(player, currency, cost);
             if (isPickaxe) {
                 removeInventoryPickaxe(player);
@@ -5470,7 +5484,7 @@ public final class EventGameplayListener implements Listener {
                 bedWarsAxeTiers.put(player.getUniqueId(), tier);
             }
             ItemStack tool = createBedWarsReward(player, shopEntry.getType(), 1, itemId);
-            player.getInventory().addItem(tool);
+            dropBedWarsLeftovers(player, player.getInventory().addItem(tool));
             player.sendMessage(plugin.messages().prefix() + ChatColor.GREEN + "Purchased " + readableItem(itemId) + ".");
             player.playSound(player.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8F, 1.4F);
             player.openInventory(createBedWarsItemShop(player));
@@ -5496,10 +5510,7 @@ public final class EventGameplayListener implements Listener {
             removeInventoryWoodenSword(player);
         }
         removeCurrency(player, currency, cost);
-        Map<Integer, ItemStack> leftovers = player.getInventory().addItem(rewardItem);
-        for (ItemStack leftover : leftovers.values()) {
-            player.getWorld().dropItemNaturally(player.getLocation(), leftover);
-        }
+        dropBedWarsLeftovers(player, player.getInventory().addItem(rewardItem));
         player.sendMessage(plugin.messages().prefix() + ChatColor.GREEN + "Purchased " + readableItem(itemId) + ".");
         player.playSound(player.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8F, 1.4F);
     }
@@ -5531,6 +5542,23 @@ public final class EventGameplayListener implements Listener {
         };
     }
 
+    /** Anything a purchase could not fit drops at the player's feet; a paid item is never silently voided (FIX-2). */
+    private void dropBedWarsLeftovers(Player player, Map<Integer, ItemStack> leftovers) {
+        for (ItemStack leftover : leftovers.values()) {
+            player.getWorld().dropItemNaturally(player.getLocation(), leftover);
+        }
+    }
+
+    private boolean holdsBedWarsTool(Player player, boolean pickaxe) {
+        String suffix = pickaxe ? "_PICKAXE" : "_AXE";
+        for (ItemStack item : player.getInventory().getContents()) {
+            if (item != null && item.getType().name().endsWith(suffix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void removeInventoryPickaxe(Player player) {
         for (ItemStack item : player.getInventory().getContents()) {
             if (item != null && item.getType().name().endsWith("_PICKAXE")) {
@@ -5559,10 +5587,7 @@ public final class EventGameplayListener implements Listener {
     private void createAndDeliverReward(Player player, String itemId, int amount) {
         ItemStack reward = createBedWarsReward(player, Material.AIR, amount, itemId);
         if (reward != null && !reward.getType().isAir()) {
-            Map<Integer, ItemStack> leftovers = player.getInventory().addItem(reward);
-            for (ItemStack leftover : leftovers.values()) {
-                player.getWorld().dropItemNaturally(player.getLocation(), leftover);
-            }
+            dropBedWarsLeftovers(player, player.getInventory().addItem(reward));
         }
     }
 

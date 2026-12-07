@@ -23,6 +23,8 @@ import org.enthusia.events.event.EventType;
 import org.enthusia.events.event.MapSetupService;
 
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -43,6 +45,9 @@ public final class SetupWizard {
     private final MapSetupService mapSetupService;
     private final NamespacedKey toolKey;
     private final NamespacedKey valueKey;
+    private final SetupSnapshotStore snapshotStore;
+    /** Snapshots loaded from disk at startup: their owners' setup sessions died with the restart (FIX-3). */
+    private final Set<UUID> pendingPersistedRestores = new HashSet<>();
     private final Map<UUID, SetupSession> sessions = new HashMap<>();
     private final Map<UUID, SetupInventorySnapshot> inventorySnapshots = new HashMap<>();
     private final Map<UUID, Location> pos1Selections = new HashMap<>();
@@ -63,6 +68,13 @@ public final class SetupWizard {
         this.mapSetupService = mapSetupService;
         this.toolKey = new NamespacedKey(plugin, "setup-tool");
         this.valueKey = new NamespacedKey(plugin, "setup-value");
+        this.snapshotStore = new SetupSnapshotStore(plugin);
+        // Snapshots that survived a restart belong to setup sessions that
+        // no longer exist; their owners get them back on next join (FIX-3).
+        snapshotStore.load().forEach((uuid, snapshot) -> {
+            inventorySnapshots.put(uuid, snapshot);
+            pendingPersistedRestores.add(uuid);
+        });
     }
 
     public void openPalette(Player player, EventType eventType, String mapId) {
@@ -1239,23 +1251,43 @@ public final class SetupWizard {
     }
 
     private void captureInventory(Player player) {
-        inventorySnapshots.putIfAbsent(player.getUniqueId(), new SetupInventorySnapshot(
+        SetupInventorySnapshot fresh = new SetupInventorySnapshot(
                 player.getInventory().getContents().clone(),
                 player.getInventory().getArmorContents().clone(),
                 player.getInventory().getItemInOffHand().clone()
-        ));
+        );
+        if (inventorySnapshots.putIfAbsent(player.getUniqueId(), fresh) == null) {
+            // Persist immediately: this is the only copy of the staff
+            // member's real inventory while they are in setup (FIX-3).
+            snapshotStore.save(inventorySnapshots);
+        }
     }
 
     private void restoreInventory(Player player) {
         SetupInventorySnapshot snapshot = inventorySnapshots.remove(player.getUniqueId());
+        pendingPersistedRestores.remove(player.getUniqueId());
         if (snapshot == null) {
             return;
         }
+        snapshotStore.save(inventorySnapshots);
         player.getInventory().setContents(snapshot.contents());
         player.getInventory().setArmorContents(snapshot.armor());
         player.getInventory().setItemInOffHand(snapshot.offhand());
         player.updateInventory();
         plugin.messages().send(player, "setup-inventory-restored");
+    }
+
+    /**
+     * Gives back a setup snapshot that survived a restart (FIX-3). Only
+     * snapshots loaded from disk qualify, and only when the player is not
+     * in a live setup session: a normal relog mid-setup keeps the session
+     * (and its tools) untouched.
+     */
+    public void restorePersistedSnapshotOnJoin(Player player) {
+        if (!pendingPersistedRestores.contains(player.getUniqueId()) || sessions.containsKey(player.getUniqueId())) {
+            return;
+        }
+        restoreInventory(player);
     }
 
     private Location orientedTopCenter(Player player, Location blockLocation) {

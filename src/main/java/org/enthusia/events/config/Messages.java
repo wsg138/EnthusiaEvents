@@ -155,6 +155,17 @@ public final class Messages {
         // event." - migrate anyone who picked it up during the batch.
         replaceIfOld(defaults, "private-invite-tail",
                 "&7 to join this private event.");
+        // Fix batch (Dec 2026): start-failure reasons are full sentences
+        // that end with their own period, so the templates no longer add
+        // a second one ("...already running..").
+        replaceIfOld(defaults, "event-start-failed",
+                "{prefix}&cCould not start event: &f{reason}&c.");
+        replaceIfOld(defaults, "force-start-failed",
+                "{prefix}&cCould not start that event: &f{reason}&c.");
+        // Fix batch (Dec 2026): recovery isolation does not clear on its
+        // own; only a staff member can release the player (FIX-5).
+        replaceIfOld(defaults, "recovery-isolation-blocked",
+                "{prefix}&cYour inventory is being checked by staff after an event restore problem. Hang tight - this clears on its own, or ask a staff member for help.");
     }
 
     private void replaceIfOld(YamlConfiguration defaults, String key, String oldValue) {

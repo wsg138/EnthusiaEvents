@@ -180,7 +180,7 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         setupWizard = new SetupWizard(this, mapSetupService);
         chatEventService = new ChatEventService(this, economy);
         specAuditRegistry = new EventSpecAuditRegistry(this, eventRegistry, mapSetupService);
-        BedWarsPolishListener bedWarsPolishListener = new BedWarsPolishListener(eventManager);
+        BedWarsPolishListener bedWarsPolishListener = new BedWarsPolishListener(this, eventManager);
 
         AdminCommand adminCommand = new AdminCommand(this, eventManager, mapSetupService, setupWizard, mapCopyService, restoreConfirmGui, kitService);
         EventCommand eventCommand = new EventCommand(this, eventManager, statsGuiService, voteGui);

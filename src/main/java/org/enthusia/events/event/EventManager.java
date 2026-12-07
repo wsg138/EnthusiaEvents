@@ -470,10 +470,10 @@ public final class EventManager {
         return true;
     }
 
-    /** Display name for a type, falling back to the config key name when the type is not registered. */
+    /** Display name for a type, falling back to the registry's canonical name map when the type is not registered. */
     private String displayNameFor(EventType type) {
         EventDefinition definition = registry.definition(type);
-        return definition != null ? definition.displayName() : type.name();
+        return definition != null ? definition.displayName() : registry.displayNameFor(type);
     }
 
     public String forcedStartFailureReason(EventType type) {
@@ -484,7 +484,7 @@ public final class EventManager {
             return "A " + session.definition().displayName() + " event is already running.";
         }
         if (registry.definition(type) == null) {
-            return type.name() + " is not enabled in config.yml.";
+            return displayNameFor(type) + " is not enabled in config.yml.";
         }
         if (isEventDisabled(type)) {
             return displayNameFor(type) + " is disabled by staff.";
@@ -501,7 +501,7 @@ public final class EventManager {
             return "A " + session.definition().displayName() + " event is already running.";
         }
         if (registry.definition(type) == null) {
-            return type.name() + " is not enabled in config.yml.";
+            return displayNameFor(type) + " is not enabled in config.yml.";
         }
         if (mapSetupService.usableMapsFor(type).isEmpty()) {
             return displayNameFor(type) + " has no completed map setup.";
@@ -2226,7 +2226,9 @@ public final class EventManager {
                     allowedTeleports.remove(uuid);
                 } else {
                     plugin.getLogger().warning("Event snapshot restore failed for " + player.getName()
-                            + ". Event markers were kept and the snapshot remains pending.");
+                            + " (" + uuid + "). Event markers were kept and the snapshot remains pending."
+                            + " The player stays in recovery isolation until staff release them: run"
+                            + " /ee recovery reconcile " + uuid + " <reason> with the player online, then confirm.");
                     teleportToSafeFallback(player);
                 }
             });

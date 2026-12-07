@@ -1,5 +1,6 @@
 package org.enthusia.events.event;
 
+import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.Location;
@@ -30,6 +31,14 @@ public final class MapSetupService {
     private final EnthusiaEventsPlugin plugin;
     private final File file;
     private final Map<EventType, Map<String, EventMap>> maps = new EnumMap<>(EventType.class);
+    /**
+     * Worlds that had no folder on disk when this service was constructed.
+     * Loading the map data resolves every stored location, which makes
+     * Bukkit CREATE any missing world as empty terrain — so the absence
+     * must be recorded before the first load, or it can never be seen
+     * again (FIX-4 second-check finding).
+     */
+    private final Set<String> missingWorlds = new HashSet<>();
 
     public MapSetupService(EnthusiaEventsPlugin plugin) {
         this.plugin = plugin;
@@ -40,7 +49,42 @@ public final class MapSetupService {
         this.file = new File(directory, "maps.yml");
         migrateLegacyMapsFile();
         ensureMapsFile();
+        detectMissingWorlds();
         load();
+    }
+
+    /** Records every world named in maps.yml that does not exist on disk yet. */
+    private void detectMissingWorlds() {
+        try {
+            YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
+            ConfigurationSection events = yaml.getConfigurationSection("events");
+            if (events == null) {
+                return;
+            }
+            for (String eventKey : events.getKeys(false)) {
+                ConfigurationSection eventSection = events.getConfigurationSection(eventKey);
+                if (eventSection == null) {
+                    continue;
+                }
+                for (String mapId : eventSection.getKeys(false)) {
+                    ConfigurationSection mapSection = eventSection.getConfigurationSection(mapId);
+                    if (mapSection == null) {
+                        continue;
+                    }
+                    String worldName = mapSection.getString("world");
+                    if (worldName != null && !worldName.isBlank() && !worldExistsOnDisk(worldName)) {
+                        missingWorlds.add(worldName.toLowerCase(Locale.ROOT));
+                        plugin.getLogger().warning("Map " + eventKey + "/" + mapId + " names world '"
+                                + worldName + "', which does not exist on the server; the map counts as"
+                                + " not set up until the real world folder is supplied and the server restarts.");
+                    }
+                }
+            }
+        } catch (RuntimeException ex) {
+            // Detection must never break startup; validation still has the
+            // live disk check for worlds created after boot.
+            plugin.getLogger().warning("Could not pre-check map worlds on disk: " + ex.getMessage());
+        }
     }
 
     public void reload() {
@@ -85,6 +129,14 @@ public final class MapSetupService {
         List<String> errors = new ArrayList<>();
         if (map.worldName() == null || map.worldName().isBlank()) {
             errors.add("world is not set");
+        } else if (missingWorlds.contains(map.worldName().toLowerCase(Locale.ROOT))
+                || !worldExistsOnDisk(map.worldName())) {
+            // A missing world folder must fail validation: starting the map
+            // would make Bukkit silently generate an empty world and drop
+            // players into it (FIX-4, the Runner finding). The boot-time
+            // record matters because loading the map data itself creates
+            // the empty world, after which the folder exists.
+            errors.add("world '" + map.worldName() + "' does not exist on the server");
         }
         if (map.region() == null) {
             errors.add("region is not set");
@@ -183,6 +235,49 @@ public final class MapSetupService {
                     .forEach(key -> errors.add(key + " respawn point is required"));
         }
         return errors;
+    }
+
+    /**
+     * Whether the named world is loaded or has a folder on disk, in either
+     * the legacy container layout or the current Paper layout (dimensions
+     * under the main world folder). Fails open only when the server
+     * environment cannot be inspected at all, so validation never breaks
+     * on an exotic setup it cannot see.
+     */
+    static boolean worldExistsOnDisk(String worldName) {
+        try {
+            if (Bukkit.getWorld(worldName) != null) {
+                return true;
+            }
+            File container = Bukkit.getWorldContainer();
+            if (container == null) {
+                return true;
+            }
+            if (new File(container, worldName).isDirectory()) {
+                return true;
+            }
+            List<World> worlds = Bukkit.getWorlds();
+            if (worlds != null && !worlds.isEmpty()) {
+                // Current Paper layout: plugin worlds live under the level
+                // folder's dimensions directory. The level folder is the
+                // container child named after the main world — NOT
+                // getWorldFolder(), which on Paper 26.x points inside the
+                // dimensions tree itself (…/dimensions/minecraft/overworld).
+                String dimensionPath = "dimensions" + File.separator + "minecraft"
+                        + File.separator + worldName.toLowerCase(Locale.ROOT);
+                File levelFolder = new File(container, worlds.get(0).getName());
+                if (new File(levelFolder, dimensionPath).isDirectory()) {
+                    return true;
+                }
+                File mainFolder = worlds.get(0).getWorldFolder();
+                if (mainFolder != null && new File(mainFolder, dimensionPath).isDirectory()) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException ex) {
+            return true;
+        }
     }
 
     public Optional<EventMap> firstUsableMap(EventType eventType) {
