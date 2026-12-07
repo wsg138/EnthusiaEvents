@@ -723,6 +723,7 @@ public final class EventManager {
         if (session == null || session.phase() != EventPhase.ACTIVE || !session.participants().remove(player.getUniqueId())) {
             return;
         }
+        session.recordPlacement(player.getUniqueId(), session.participants().size());
         cleanupBoatRacePlayer(player.getUniqueId());
         restoreTemporaryEventAttributes(player);
         session.spectators().add(player.getUniqueId());
@@ -1552,6 +1553,9 @@ public final class EventManager {
         cancelTask();
         cancelPreStartTask();
         resetBracketState();
+        // The field is locked in from here (joins close before PRESTART);
+        // placements at the end are reported against this count (audit D6).
+        session.startingPlayerCount(session.participants().size());
         session.phase(EventPhase.PRESTART);
         EventSession startingSession = session;
         spawnLocked.clear();
@@ -2313,11 +2317,13 @@ public final class EventManager {
     /**
      * A personal result line for everyone who played (audit D6): winners
      * already get the VICTORY title and the payment message, so this is
-     * for the rest — an exact placement when the final rankings are a
-     * full ordered list, and for team events the winning side's names.
-     * Players whose placement the rankings genuinely do not record
-     * (e.g. eliminated early in a last-player-standing event, where only
-     * the winner is ranked) get no line rather than a made-up one.
+     * for the rest. Solo events report the placement recorded when the
+     * player was eliminated (or their position in a full ordered ranking
+     * for race/score events); team events name the winning side instead,
+     * because a per-player placing inside a team result would misstate
+     * it. Players with no recorded placement get no line rather than a
+     * made-up one. Private sessions skip this, like the public result
+     * broadcast.
      */
     private void sendPersonalResults(EventSession finished, List<UUID> rankedPlayers) {
         if (finished.privateSession() || rankedPlayers.isEmpty()) {
@@ -2325,7 +2331,8 @@ public final class EventManager {
         }
         boolean teamEvent = finished.definition().type() == EventType.CAPTURE_THE_FLAG
                 || finished.definition().type() == EventType.CAPTURE_PLAYERS
-                || finished.definition().type() == EventType.SPEEDBUILDERS;
+                || finished.definition().type() == EventType.SPEEDBUILDERS
+                || isTeamBracketEvent(finished.definition().type());
         Set<UUID> winners = teamEvent
                 ? Set.copyOf(rankedPlayers)
                 : Set.of(rankedPlayers.getFirst());
@@ -2337,14 +2344,16 @@ public final class EventManager {
             if (player == null) {
                 continue;
             }
-            int index = rankedPlayers.indexOf(uuid);
-            if (!teamEvent && index > 0) {
-                plugin.messages().send(player, "event-result-placement", Map.of(
-                        "place", org.enthusia.events.util.Ordinal.of(index + 1),
-                        "total", String.valueOf(rankedPlayers.size())));
-            } else if (teamEvent) {
+            if (teamEvent) {
                 plugin.messages().send(player, "event-result-team-won", Map.of(
                         "winners", winnerNames(rankedPlayers)));
+                continue;
+            }
+            int placement = finished.placementFor(uuid, rankedPlayers);
+            if (placement > 0) {
+                plugin.messages().send(player, "event-result-placement", Map.of(
+                        "place", org.enthusia.events.util.Ordinal.of(placement),
+                        "total", String.valueOf(finished.placementTotal(uuid, rankedPlayers))));
             }
         }
     }
@@ -2612,6 +2621,7 @@ public final class EventManager {
                 .orElse(null);
         bracketContestants.clear();
         session.participants().remove(loser.getUniqueId());
+        session.recordPlacement(loser.getUniqueId(), session.participants().size());
         session.spectators().add(loser.getUniqueId());
         loser.getInventory().clear();
         loser.getInventory().setArmorContents(null);
@@ -2757,6 +2767,11 @@ public final class EventManager {
                 .anyMatch(uuid -> bracketContestants.contains(uuid) && session.participants().contains(uuid));
         if (teammateAlive) {
             return true;
+        }
+        // The team is out: both members place together, recorded now —
+        // the first member fell earlier without a placement of their own.
+        for (UUID member : losingTeam) {
+            session.recordPlacement(member, session.participants().size());
         }
 
         List<UUID> winningTeam = bracketContestants.stream()

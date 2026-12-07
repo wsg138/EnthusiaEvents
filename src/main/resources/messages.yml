@@ -34,7 +34,7 @@ event-autostart-status: "{prefix}&eAutomatic event starts are currently &f{state
 event-autostart-updated: "{prefix}&aAutomatic event starts are now &f{state}&a."
 private-event-started: "{prefix}&aPrivate &f{event}&a started for: &f{players}&a."
 private-invite-lead: "&6Private event invite: &f{event}&6. "
-private-invite-tail: "&7 to join this private event."
+private-invite-tail: "&7 before it starts."
 private-event-player-invited: "{prefix}&aInvited &f{player}&a to the private event."
 private-event-invite-failed: "{prefix}&cNo private event is waiting for invites."
 private-event-not-invited: "{prefix}&cThat event is private and you are not invited."

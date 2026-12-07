@@ -151,6 +151,10 @@ public final class Messages {
                 "{prefix}&6{event}&7 ended. Winner: &f{winners}&7.");
         replaceIfOld(defaults, "event-advanced",
                 "{prefix}&7The event has been advanced by an admin.");
+        // Batch 3's first wording read "Click to join to join this private
+        // event." - migrate anyone who picked it up during the batch.
+        replaceIfOld(defaults, "private-invite-tail",
+                "&7 to join this private event.");
     }
 
     private void replaceIfOld(YamlConfiguration defaults, String key, String oldValue) {
