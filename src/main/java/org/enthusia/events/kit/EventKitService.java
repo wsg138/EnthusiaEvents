@@ -58,8 +58,13 @@ public final class EventKitService {
             if (section == null) {
                 continue;
             }
-            kits.put(normalize(key), new EventKit(
-                    key,
+            // The display name is the kit's real name. Older files keyed the
+            // section by the normalised name and kept the real name only in
+            // display-name, which was never read back - so prefer it, and
+            // fall back to the section key for files that predate the field.
+            String name = displayName(key, section);
+            kits.put(normalize(name), new EventKit(
+                    name,
                     readItems(section, "contents", 36),
                     readItems(section, "armor", 4),
                     section.getItemStack("offhand")
@@ -72,12 +77,13 @@ public final class EventKitService {
     }
 
     public boolean saveKit(Player player, String rawName) {
-        String key = normalize(rawName);
+        String name = rawName == null ? "" : rawName.trim();
+        String key = normalize(name);
         if (key.isBlank()) {
             return false;
         }
         kits.put(key, new EventKit(
-                rawName,
+                name,
                 cloneArray(player.getInventory().getStorageContents(), 36),
                 cloneArray(player.getInventory().getArmorContents(), 4),
                 cloneItem(player.getInventory().getItemInOffHand())
@@ -208,7 +214,9 @@ public final class EventKitService {
             yaml.set(path + ".display-name", kit.name());
             writeItems(yaml, path + ".contents", kit.contents());
             writeItems(yaml, path + ".armor", kit.armor());
-            yaml.set(path + ".offhand", kit.offhand());
+            if (kit.offhand() != null) {
+                yaml.set(path + ".offhand", kit.offhand());
+            }
         }
         try {
             yaml.save(file);
@@ -322,7 +330,26 @@ public final class EventKitService {
                 .replaceAll("[^a-z0-9_-]", "");
     }
 
+    private static String displayName(String key, ConfigurationSection section) {
+        String displayName = section.getString("display-name");
+        return displayName == null || displayName.isBlank() ? key : displayName.trim();
+    }
+
+    /**
+     * An empty offhand comes back from Bukkit as an air stack, not null.
+     * Normalise it to null so kits never serialise (or preview) a phantom
+     * air item; old files that already contain the air entry load the same.
+     */
+    private static ItemStack nullIfAir(ItemStack item) {
+        return item == null || item.getType() == Material.AIR || item.getAmount() <= 0 ? null : item;
+    }
+
     public record EventKit(String name, ItemStack[] contents, ItemStack[] armor, ItemStack offhand) {
+        public EventKit {
+            offhand = nullIfAir(offhand);
+        }
+
+
         public List<ItemStack> previewItems() {
             List<ItemStack> items = new ArrayList<>();
             for (ItemStack item : armor) {

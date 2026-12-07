@@ -8,6 +8,8 @@ import org.enthusia.events.event.MapCopyService;
 import org.enthusia.events.event.MapSetupService;
 import org.enthusia.events.kit.EventKitService;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -48,6 +50,9 @@ final class AdminCommandTabCompleter {
         if (args[0].equalsIgnoreCase("setup")) {
             return setupCompleter.complete(args);
         }
+        if (args[0].equalsIgnoreCase("kit") && args.length >= 3) {
+            return completeKitArguments(args);
+        }
         return switch (args.length) {
             case 1 -> AdminCommandSupport.filter(args[0], ROOT_COMMANDS);
             case 2 -> completeSecondArgument(args);
@@ -74,9 +79,6 @@ final class AdminCommandTabCompleter {
     private List<String> completeThirdArgument(String[] args) {
         String command = args[0].toLowerCase(Locale.ROOT);
         if (command.equals("loot")) return AdminCommandSupport.filter(args[2], List.of("1", "2", "3"));
-        if (command.equals("kit") && (args[1].equalsIgnoreCase("select") || args[1].equalsIgnoreCase("override"))) {
-            return AdminCommandSupport.filter(args[2], kitNames());
-        }
         if (command.equals("eventtp") || command.equals("eventteleport") || command.equals("preflight")) {
             EventType type = AdminCommandSupport.parseEventSilently(args[1]);
             return type == null ? List.of() : AdminCommandSupport.filter(args[2], mapIds(type));
@@ -86,10 +88,36 @@ final class AdminCommandTabCompleter {
 
     private List<String> completeFourthArgument(String[] args) {
         if (args[0].equalsIgnoreCase(LOOT_COMMAND)) return AdminCommandSupport.filter(args[3], List.of("sample", "edit", "limits"));
-        if (args[0].equalsIgnoreCase("kit") && args[1].equalsIgnoreCase("override")) {
-            return AdminCommandSupport.filter(args[3], kitNames());
-        }
         return List.of();
+    }
+
+    private List<String> completeKitArguments(String[] args) {
+        if (args[1].equalsIgnoreCase("select")) {
+            return completeKitName(args, 2);
+        }
+        if (args[1].equalsIgnoreCase("override")) {
+            // The third argument is the target player; the kit name follows it.
+            return args.length == 3 ? onlinePlayers(args[2]) : completeKitName(args, 3);
+        }
+        // save takes a brand-new name and list takes none: nothing to offer.
+        return List.of();
+    }
+
+    /**
+     * Kit names may contain spaces, so completion matches the whole name
+     * typed so far and offers only the part of the name that belongs to the
+     * word currently being typed (the client replaces just that word).
+     */
+    private List<String> completeKitName(String[] args, int from) {
+        String typed = String.join(" ", Arrays.copyOfRange(args, from, args.length));
+        int currentWordStart = typed.length() - args[args.length - 1].length();
+        List<String> completions = new ArrayList<>();
+        for (String name : kitNames()) {
+            if (name.length() >= typed.length() && name.regionMatches(true, 0, typed, 0, typed.length())) {
+                completions.add(name.substring(currentWordStart));
+            }
+        }
+        return completions;
     }
 
     private List<String> onlinePlayers(String input) {
