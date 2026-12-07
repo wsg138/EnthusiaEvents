@@ -111,8 +111,8 @@ public final class EventGameplayListener implements Listener {
     );
     private static final String BEDWARS_ITEM_SHOP_TAG = "enthusia_bedwars_item_shop";
     private static final String BEDWARS_UPGRADE_SHOP_TAG = "enthusia_bedwars_upgrade_shop";
-    private static final String BEDWARS_ITEM_SHOP_TITLE = "BedWars Item Shop";
-    private static final String BEDWARS_UPGRADE_SHOP_TITLE = "Upgrades & Traps";
+    // Shop titles live in messages.yml (bedwars-shop-title /
+    // bedwars-upgrades-title) in the GUI house style — see E8 in the audit.
     private static final List<Material> BEDWARS_LOOT_MATERIALS = List.of(
             Material.IRON_INGOT,
             Material.GOLD_INGOT,
@@ -512,7 +512,7 @@ public final class EventGameplayListener implements Listener {
             return;
         }
         String title = event.getView().getTitle();
-        if (!BEDWARS_ITEM_SHOP_TITLE.equals(title) && !BEDWARS_UPGRADE_SHOP_TITLE.equals(title)) {
+        if (!bedWarsItemShopTitle().equals(title) && !bedWarsUpgradeShopTitle().equals(title)) {
             return;
         }
         event.setCancelled(true);
@@ -525,7 +525,7 @@ public final class EventGameplayListener implements Listener {
             return;
         }
         String action = clicked.getItemMeta().getPersistentDataContainer().get(shopActionKey, PersistentDataType.STRING);
-        if (BEDWARS_ITEM_SHOP_TITLE.equals(title)) {
+        if (bedWarsItemShopTitle().equals(title)) {
             if (action != null && action.startsWith("PAGE:")) {
                 String targetPage = action.substring(5);
                 if (event.isShiftClick() && !"QUICK_BUY".equals(targetPage)) {
@@ -553,7 +553,7 @@ public final class EventGameplayListener implements Listener {
             buyBedWarsShopItem(player, clicked);
             return;
         }
-        if (BEDWARS_UPGRADE_SHOP_TITLE.equals(title)) {
+        if (bedWarsUpgradeShopTitle().equals(title)) {
             if (action != null && action.startsWith("TRAP_REMOVE:")) {
                 String team = session.teams().get(player.getUniqueId());
                 if (team != null) {
@@ -1705,8 +1705,8 @@ public final class EventGameplayListener implements Listener {
 
     private void captureFlag(EventSession session, Player player, String ownTeam, String carriedTeam) {
         if (ctfCarriers.containsValue(ownTeam) || ctfDroppedFlags.containsKey(ownTeam)) {
-            sendActionBar(player, ChatColor.RED + "Your flag has to be at base before you can capture");
-            player.sendMessage(plugin.messages().prefix() + ChatColor.RED + "Your flag has to be at base before you can capture.");
+            sendActionBar(player, plugin.messages().get("actionbar-flag-needs-base"));
+            player.sendMessage(plugin.messages().prefix() + plugin.messages().get("actionbar-flag-needs-base"));
             player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_BASS, 0.8F, 0.8F);
             return;
         }
@@ -1779,18 +1779,18 @@ public final class EventGameplayListener implements Listener {
         }
         if (contestedFlag(session, dropped, ownTeam)) {
             clearCtfProgress(player, ownTeam);
-            sendActionBar(player, ChatColor.RED + "Flag area contested");
+            sendActionBar(player, plugin.messages().get("actionbar-flag-contested"));
             return true;
         }
         String key = player.getUniqueId() + ":" + ownTeam;
         int progress = ctfCaptureProgress.merge(key, 1, Integer::sum);
-        sendActionBar(player, captureBar("Returning your flag", progress, 60, ChatColor.GREEN));
+        sendActionBar(player, captureBar(plugin.messages().get("actionbar-label-returning-own-flag"), progress, 60, ChatColor.GREEN));
         if (progress < 60) {
             return true;
         }
         ctfCaptureProgress.keySet().removeIf(value -> value.endsWith(":" + ownTeam));
         ctfDroppedFlags.remove(ownTeam);
-        sendActionBar(player, ChatColor.GREEN + "Flag returned");
+        sendActionBar(player, plugin.messages().get("actionbar-flag-returned"));
         player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 0.9F, 1.6F);
         messageTeam(session, ownTeam, plugin.messages().prefix() + ChatColor.GREEN
                 + player.getName() + " returned your flag.");
@@ -1811,17 +1811,18 @@ public final class EventGameplayListener implements Listener {
             // Only check contesting when flag is dropped, not at original spawn
             if (ctfDroppedFlags.containsKey(flagTeam) && contestedFlag(session, location, ownTeam)) {
                 clearCtfProgress(player, flagTeam);
-                sendActionBar(player, ChatColor.RED + "Flag area contested");
+                sendActionBar(player, plugin.messages().get("actionbar-flag-contested"));
                 continue;
             }
             String key = player.getUniqueId() + ":" + flagTeam;
             int progress = ctfCaptureProgress.merge(key, 1, Integer::sum);
             if (flagTeam.equals(ownTeam) && ctfDroppedFlags.containsKey(flagTeam)) {
-                sendActionBar(player, captureBar("Returning " + displayTeam(flagTeam) + " flag", progress, 60, ChatColor.GREEN));
+                sendActionBar(player, captureBar(plugin.messages().format("actionbar-label-returning-team-flag",
+                        Map.of("team", displayTeam(flagTeam))), progress, 60, ChatColor.GREEN));
                 if (progress >= 60) {
                     ctfCaptureProgress.keySet().removeIf(value -> value.endsWith(":" + flagTeam));
                     ctfDroppedFlags.remove(flagTeam);
-                    sendActionBar(player, ChatColor.GREEN + "Flag returned");
+                    sendActionBar(player, plugin.messages().get("actionbar-flag-returned"));
                     player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 0.9F, 1.6F);
                     player.sendMessage(plugin.messages().prefix() + ChatColor.GREEN + "Your flag was returned.");
                     ensureCaptureTheFlagBlocks(map);
@@ -1832,7 +1833,8 @@ public final class EventGameplayListener implements Listener {
                 clearCtfProgress(player, flagTeam);
                 continue;
             }
-            sendActionBar(player, captureBar("Capturing " + displayTeam(flagTeam) + " flag", progress, 60, ChatColor.YELLOW));
+            sendActionBar(player, captureBar(plugin.messages().format("actionbar-label-capturing-team-flag",
+                    Map.of("team", displayTeam(flagTeam))), progress, 60, ChatColor.YELLOW));
             if (progress >= 60) {
                 ctfCaptureProgress.keySet().removeIf(value -> value.endsWith(":" + flagTeam));
                 ctfDroppedFlags.remove(flagTeam);
@@ -1841,7 +1843,7 @@ public final class EventGameplayListener implements Listener {
                 player.setGlowing(true);
                 player.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 25, 0, true, false, true));
                 applyCaptureTheFlagCarrierArmor(player, flagTeam);
-                sendActionBar(player, ChatColor.GREEN + "Flag captured");
+                sendActionBar(player, plugin.messages().get("actionbar-flag-captured"));
                 player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8F, 1.2F);
                 messageTeam(session, flagTeam, plugin.messages().prefix() + ChatColor.RED + player.getName()
                         + " took your flag.");
@@ -2486,7 +2488,8 @@ public final class EventGameplayListener implements Listener {
                 }
                 String key = progressKey(player.getUniqueId(), "rescue-" + jailTeam);
                 int progress = capturePlayerProgress.merge(key, 1, Integer::sum);
-                player.sendActionBar(ChatColor.GREEN + "Rescuing teammate " + capturePlayersProgressBar(progress, 5));
+                player.sendActionBar(ChatColor.GREEN + plugin.messages().get("actionbar-label-rescuing")
+                        + " " + capturePlayersProgressBar(progress, 5));
                 if (progress >= 5) {
                     capturePlayerProgress.remove(key);
                     pickUpJailedTeammate(session, map, player, teammate, jailTeam);
@@ -2868,7 +2871,7 @@ public final class EventGameplayListener implements Listener {
             long now = System.currentTimeMillis();
             if (now >= elytraFinishWarningCooldowns.getOrDefault(player.getUniqueId(), 0L)) {
                 elytraFinishWarningCooldowns.put(player.getUniqueId(), now + 2_000L);
-                player.sendActionBar(ChatColor.RED + "Complete every checkpoint before finishing.");
+                player.sendActionBar(plugin.messages().get("actionbar-checkpoints-first"));
             }
             return;
         }
@@ -3658,14 +3661,15 @@ public final class EventGameplayListener implements Listener {
     private void showRespawnCountdown(Player player, int seconds, int totalSeconds, ChatColor color) {
         player.setLevel(seconds);
         player.setExp(Math.max(0.0F, Math.min(1.0F, seconds / (float) totalSeconds)));
-        sendActionBar(player, color + "Respawning in " + seconds + "...");
+        sendActionBar(player, color + plugin.messages().format("actionbar-respawning",
+                Map.of("seconds", String.valueOf(seconds))));
         player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_HAT, 0.7F, 1.0F);
     }
 
     private void clearRespawnCountdown(Player player) {
         player.setLevel(0);
         player.setExp(0.0F);
-        sendActionBar(player, ChatColor.GREEN + "Respawned");
+        sendActionBar(player, ChatColor.GREEN + plugin.messages().get("actionbar-respawned"));
         player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 0.9F, 1.5F);
     }
 
@@ -4648,8 +4652,17 @@ public final class EventGameplayListener implements Listener {
         return location.getWorld().getUID() + ":" + location.getBlockX() + ":" + location.getBlockY() + ":" + location.getBlockZ();
     }
 
+    /** Shop titles come from messages.yml in the GUI house style (audit E8). */
+    private String bedWarsItemShopTitle() {
+        return plugin.messages().get("bedwars-shop-title");
+    }
+
+    private String bedWarsUpgradeShopTitle() {
+        return plugin.messages().get("bedwars-upgrades-title");
+    }
+
     private Inventory createBedWarsItemShop(Player player) {
-        Inventory inventory = Bukkit.createInventory(null, 54, BEDWARS_ITEM_SHOP_TITLE);
+        Inventory inventory = Bukkit.createInventory(null, 54, bedWarsItemShopTitle());
         String page = bedWarsShopPage.getOrDefault(player.getUniqueId(), "QUICK_BUY");
 
         inventory.setItem(0, pageButton(Material.NETHER_STAR, ChatColor.GREEN + "Quick Buy", "QUICK_BUY", page));
@@ -4710,12 +4723,8 @@ public final class EventGameplayListener implements Listener {
                 ItemStack empty = new ItemStack(Material.RED_STAINED_GLASS_PANE);
                 ItemMeta meta = empty.getItemMeta();
                 if (meta != null) {
-                    meta.setDisplayName(ChatColor.GRAY + "Empty Slot!");
-                    meta.setLore(List.of(
-                            ChatColor.GRAY + "This is a Quick Buy Slot!",
-                            ChatColor.YELLOW + "Sneak Click any item in the shop",
-                            ChatColor.YELLOW + "to add it here."
-                    ));
+                    meta.setDisplayName(plugin.messages().get("bedwars-quickbuy-empty-name"));
+                    meta.setLore(plugin.messages().getList("bedwars-quickbuy-empty-lore"));
                     meta.getPersistentDataContainer().set(shopActionKey, PersistentDataType.STRING, "EMPTY");
                     meta.getPersistentDataContainer().set(new NamespacedKey(plugin, "qb-slot"), PersistentDataType.INTEGER, i);
                     empty.setItemMeta(meta);
@@ -4909,7 +4918,7 @@ public final class EventGameplayListener implements Listener {
                     List.of("Solid block to defend your bed."), itemId, isQuickBuy);
             case "LADDER" -> shopItem(player, Material.LADDER,
                     8, ChatColor.WHITE + "Ladder", 4, Material.IRON_INGOT,
-                    List.of("Useful to save cats stuck in trees."), itemId, isQuickBuy);
+                    List.of(plugin.messages().get("bedwars-shop-ladder-lore")), itemId, isQuickBuy);
             case "OAK_PLANKS" -> shopItem(player, Material.OAK_PLANKS,
                     16, ChatColor.GOLD + "Wood", 4, Material.GOLD_INGOT,
                     List.of("Good block to defend your bed."), itemId, isQuickBuy);
@@ -5178,7 +5187,7 @@ public final class EventGameplayListener implements Listener {
     }
 
     private Inventory createBedWarsUpgradeShop(Player player) {
-        Inventory inventory = Bukkit.createInventory(null, 54, BEDWARS_UPGRADE_SHOP_TITLE);
+        Inventory inventory = Bukkit.createInventory(null, 54, bedWarsUpgradeShopTitle());
         // Upgrades on the left
         inventory.setItem(10, upgradeItem(player, Material.IRON_SWORD, ChatColor.AQUA + "Sharpened Swords", "SHARPNESS"));
         inventory.setItem(11, upgradeItem(player, Material.IRON_CHESTPLATE, ChatColor.GREEN + "Reinforced Armor", "PROTECTION"));
@@ -5554,7 +5563,11 @@ public final class EventGameplayListener implements Listener {
     private String readableItem(String itemId) {
         return switch (itemId) {
             case "WOOL" -> "Wool";
-            case "HARDENED_CLAY" -> "Hardened Clay";
+            // The shop sells team-coloured concrete under the name
+            // "Concrete"; the purchase message must call it the same
+            // thing (audit E8). The HARDENED_CLAY id itself is kept -
+            // saved Quick Buy layouts store it.
+            case "HARDENED_CLAY" -> "Concrete";
             case "BLAST_PROOF_GLASS" -> "Blast-Proof Glass";
             case "END_STONE" -> "End Stone";
             case "LADDER" -> "Ladder";

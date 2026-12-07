@@ -132,7 +132,7 @@ public final class EventSessionHardeningListener implements Listener {
         }
         if (isBedWarsSpawnProtected(plugin, session.selectedMap(), event.getBlockPlaced().getLocation())) {
             event.setCancelled(true);
-            event.getPlayer().sendActionBar(ChatColor.RED + "You cannot place blocks in a team spawn zone.");
+            event.getPlayer().sendActionBar(plugin.messages().get("actionbar-spawn-zone-block"));
         }
     }
 
@@ -145,7 +145,7 @@ public final class EventSessionHardeningListener implements Listener {
         Location target = event.getBlock().getRelative(event.getBlockFace()).getLocation();
         if (isBedWarsSpawnProtected(plugin, session.selectedMap(), target)) {
             event.setCancelled(true);
-            event.getPlayer().sendActionBar(ChatColor.RED + "You cannot place liquids in a team spawn zone.");
+            event.getPlayer().sendActionBar(plugin.messages().get("actionbar-spawn-zone-liquid"));
         }
     }
 
@@ -196,7 +196,7 @@ public final class EventSessionHardeningListener implements Listener {
         int left = leftovers.values().stream().mapToInt(ItemStack::getAmount).sum();
         int moved = requested - left;
         if (moved <= 0) {
-            player.sendActionBar(ChatColor.RED + "That team chest is full.");
+            player.sendActionBar(plugin.messages().get("actionbar-team-chest-full"));
             return;
         }
         int remaining = held.getAmount() - moved;

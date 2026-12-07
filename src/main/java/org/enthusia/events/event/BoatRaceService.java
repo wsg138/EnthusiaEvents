@@ -235,7 +235,7 @@ public final class BoatRaceService implements Listener {
             return;
         }
         if (!completedBoatCheckpoints(player, map)) {
-            player.sendActionBar(org.bukkit.ChatColor.RED + "Complete every checkpoint before finishing.");
+            player.sendActionBar(plugin.messages().get("actionbar-checkpoints-first"));
             return;
         }
 

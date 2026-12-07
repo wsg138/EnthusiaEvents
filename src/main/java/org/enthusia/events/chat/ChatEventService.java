@@ -50,20 +50,41 @@ public final class ChatEventService implements Listener {
             writeDefaults();
         }
         triviaQuestions.clear();
-        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
+        triviaQuestions.addAll(parseTrivia(YamlConfiguration.loadConfiguration(file)));
+    }
+
+    /**
+     * Read the trivia pool from chat-events.yml. The current format is a
+     * simple list of question/answer pairs; the original indexed-section
+     * format (trivia.0.question, trivia.0.answer, ...) still loads so
+     * existing files keep working (audit C12).
+     */
+    static List<TriviaQuestion> parseTrivia(YamlConfiguration yaml) {
+        List<TriviaQuestion> questions = new ArrayList<>();
+        for (Map<?, ?> entry : yaml.getMapList("trivia")) {
+            String question = entry.get("question") == null ? "" : String.valueOf(entry.get("question"));
+            String answer = entry.get("answer") == null ? "" : String.valueOf(entry.get("answer")).trim().toLowerCase(Locale.ROOT);
+            if (!question.isBlank() && !answer.isBlank()) {
+                questions.add(new TriviaQuestion(question, answer));
+            }
+        }
+        if (!questions.isEmpty()) {
+            return questions;
+        }
         ConfigurationSection trivia = yaml.getConfigurationSection("trivia");
         if (trivia != null) {
             for (String key : trivia.getKeys(false)) {
                 ConfigurationSection section = trivia.getConfigurationSection(key);
                 if (section != null) {
                     String question = section.getString("question", "");
-                    String answer = normalize(section.getString("answer", ""));
+                    String answer = section.getString("answer", "").trim().toLowerCase(Locale.ROOT);
                     if (!question.isBlank() && !answer.isBlank()) {
-                        triviaQuestions.add(new TriviaQuestion(question, answer));
+                        questions.add(new TriviaQuestion(question, answer));
                     }
                 }
             }
         }
+        return questions;
     }
 
     public void start() {
@@ -193,18 +214,44 @@ public final class ChatEventService implements Listener {
     private void writeDefaults() {
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("config-version", 1);
-        yaml.set("trivia.0.question", "What material is used to craft a bed in Minecraft?");
-        yaml.set("trivia.0.answer", "wool");
-        yaml.set("trivia.1.question", "How many obsidian blocks are required for a full Nether portal frame?");
-        yaml.set("trivia.1.answer", "14");
-        yaml.set("trivia.2.question", "What boss drops a Nether Star?");
-        yaml.set("trivia.2.answer", "wither");
+        List<Map<String, String>> trivia = new ArrayList<>();
+        for (String[] pair : DEFAULT_TRIVIA) {
+            trivia.add(Map.of("question", pair[0], "answer", pair[1]));
+        }
+        yaml.set("trivia", trivia);
+        yaml.setComments("trivia", List.of(
+                "Trivia questions for chat events. Add your own in the same shape:",
+                "  - question: \"Your question here?\"",
+                "    answer: \"short answer\"",
+                "Answers are matched case-insensitively - keep them short and unambiguous."));
         try {
             yaml.save(file);
         } catch (IOException e) {
             plugin.getLogger().warning("Failed to create chat-events/chat-events.yml: " + e.getMessage());
         }
     }
+
+    /** The shipped trivia pool: short questions with one clear answer each. */
+    private static final String[][] DEFAULT_TRIVIA = {
+            {"What material is used to craft a bed in Minecraft?", "wool"},
+            {"How many obsidian blocks are required for a full Nether portal frame?", "14"},
+            {"What boss drops a Nether Star?", "wither"},
+            {"What do you get for smelting sand in a furnace?", "glass"},
+            {"Which hostile mob explodes when it gets close to a player?", "creeper"},
+            {"How many hearts does a player have at full health?", "10"},
+            {"How many planks does one log craft into?", "4"},
+            {"What do bees produce inside their hives and nests?", "honey"},
+            {"How many eyes of ender does a full End Portal frame hold?", "12"},
+            {"Which mob trades goods for emeralds?", "villager"},
+            {"Which animal can be tamed by feeding it bones?", "wolf"},
+            {"What do you feed cows to breed them?", "wheat"},
+            {"How many iron ingots does a full set of iron armour cost?", "24"},
+            {"What block lets you set your respawn point in the Nether?", "respawn anchor"},
+            {"Which dust makes a potion last longer when brewed in?", "redstone"},
+            {"What item do you hold to lead animals around?", "lead"},
+            {"Which mob drops a totem of undying when killed?", "evoker"},
+            {"How many minutes does one full Minecraft day and night cycle last?", "20"},
+    };
 
     /** Seconds after the prompt starts when the halfway warning fires. */
     static long halfwayDelaySeconds(long windowSeconds) {
@@ -223,6 +270,6 @@ public final class ChatEventService implements Listener {
     private record ChatPrompt(String question, String answer) {
     }
 
-    private record TriviaQuestion(String question, String answer) {
+    record TriviaQuestion(String question, String answer) {
     }
 }

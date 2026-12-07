@@ -15,9 +15,11 @@ final class EventTypeTest {
     }
 
     @Test
-    void acceptsLegacySpleegSpellingAsSplegg() {
-        assertEquals(EventType.SPLEGG, EventType.parse("spleeg"));
-        assertEquals(EventType.SPLEGG, EventType.parse("SPLEEG"));
+    void legacySpleegTypoNoLongerParses() {
+        // Audit H3: the data carrying the typo was fixed and the parser
+        // alias deleted, so the misspelling fails like any other bad name.
+        assertThrows(IllegalArgumentException.class, () -> EventType.parse("spleeg"));
+        assertThrows(IllegalArgumentException.class, () -> EventType.parse("SPLEEG"));
     }
 
     @Test

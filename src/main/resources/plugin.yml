@@ -8,27 +8,32 @@ softdepend: [Vault, PlaceholderAPI, floodgate, Geyser-Spigot, EnthusiaTeleport, 
 
 commands:
   event:
-    description: Event commands.
+    description: Player event commands - join, leave, vote, start, browse events, stats and schedules.
     usage: /event <join|leave|spectate|vote|start|stats|next|time|timer|browse|schedule|season|help>
   ee:
-    description: Admin event commands.
+    description: Admin event commands - run sessions, set up maps and kits, and restore stuck players.
     usage: /ee <autostart|disable|enable|enabled|disabled|status|private|invite|forcestart|simulatevote|advance|forcestop|eventtp|stop|restore|stuckcheck|emergencyrestore|remove|reload|retryrestores|kit|resetconfigs|resetloot|map|setup|readiness|loot|trace|resetarena|preflight|recovery>
     aliases: [events]
 
 permissions:
   enthusia.events.use:
+    description: Use the player event commands (/event).
     default: true
   enthusia.events.start:
+    description: Start an event yourself with /event start (costs in-game currency unless also free).
     default: true
   enthusia.events.start.free:
+    description: Start events for free, skipping the /event start cost.
     default: op
   enthusia.events.admin:
+    description: Full access to the admin event commands (/ee).
     default: op
   enthusia.events.recovery.inspect:
+    description: Inspect retained player snapshot and recovery history (read-only).
     default: op
   enthusia.events.recovery.retry:
+    description: Retry pending player restores and arena recovery work.
     default: op
-
   enthusia.events.recovery.apply:
     description: Apply, reconcile and prune player history with explicit confirmation
     default: op

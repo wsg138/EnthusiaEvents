@@ -28,9 +28,9 @@ public enum EventType {
 
     public static EventType parse(String raw) {
         String normalized = raw == null ? "" : raw.toUpperCase(java.util.Locale.ROOT);
-        if ("SPLEEG".equals(normalized)) {
-            normalized = "SPLEGG";
-        }
+        // No legacy aliases: the one config that carried the "SPLEEG" typo
+        // was corrected in the data (audit H3), so a misspelling now fails
+        // loudly instead of silently working until someone "fixes" it.
         return EventType.valueOf(normalized);
     }
 }

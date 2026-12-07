@@ -28,9 +28,12 @@ final class AdminCommandSupportTest {
     }
 
     @Test
-    void silentEventParserSupportsCanonicalAndLegacyNamesAndRejectsInvalidInput() {
+    void silentEventParserSupportsCanonicalNamesAndRejectsInvalidInput() {
         assertEquals(EventType.SKYWARS, AdminCommandSupport.parseEventSilently("skywars"));
-        assertEquals(EventType.SPLEGG, AdminCommandSupport.parseEventSilently("spleeg"));
+        assertEquals(EventType.SPLEGG, AdminCommandSupport.parseEventSilently("splegg"));
+        // Audit H3: the SPLEEG typo alias was deleted once the data was
+        // fixed, so the misspelling is now just another invalid name.
+        assertNull(AdminCommandSupport.parseEventSilently("spleeg"));
         assertNull(AdminCommandSupport.parseEventSilently("unknown"));
         assertNull(AdminCommandSupport.parseEventSilently(null));
     }
