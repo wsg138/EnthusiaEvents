@@ -4,10 +4,12 @@ import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -20,8 +22,11 @@ import org.enthusia.events.event.EventSession;
 import org.enthusia.events.event.EventType;
 import org.enthusia.events.util.MoneyFormat;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @SuppressWarnings("PMD.NPathComplexity")
 public final class EventVoteGui {
@@ -29,6 +34,8 @@ public final class EventVoteGui {
     private final EnthusiaEventsPlugin plugin;
     private final EventManager eventManager;
     private final NamespacedKey eventTypeKey;
+    /** Last vote this GUI recorded per player; EventManager keeps the real tally private. */
+    private final Map<UUID, EventType> lastVotes = new ConcurrentHashMap<>();
 
     public EventVoteGui(EnthusiaEventsPlugin plugin, EventManager eventManager) {
         this.plugin = plugin;
@@ -43,22 +50,39 @@ public final class EventVoteGui {
             ));
             return;
         }
-        List<EventDefinition> choices = eventManager.availableStartChoices();
+        // Build from the full registry so unavailable events stay visible, greyed (E3).
+        List<EventDefinition> choices = plugin.eventRegistry().all();
         if (choices.isEmpty()) {
             plugin.messages().send(player, "vote-empty");
             return;
         }
-        int size = Math.min(54, Math.max(27, (choices.size() + 8) / 9 * 9));
-        Inventory inventory = Bukkit.createInventory(new StartHolder(), size, "Start Event");
+        int size = choices.size() <= 18 ? 27 : 54;
+        Inventory inventory = Bukkit.createInventory(new StartHolder(), size, GuiStyle.title("Start Event"));
+        GuiStyle.fill(inventory);
         double cost = eventManager.manualStartCost(player, false);
         int slot = 0;
         for (EventDefinition definition : choices) {
-            if (slot >= inventory.getSize()) {
+            if (slot >= size - 9) {
                 break;
             }
-            inventory.setItem(slot++, eventItem(definition, "Click to start this event.", cost));
+            String unavailable = unavailableReason(definition.type());
+            inventory.setItem(slot++, unavailable == null
+                    ? eventItem(definition, "Click to start this event.", cost)
+                    : unavailableItem(definition, unavailable));
         }
+        inventory.setItem(size - 5, GuiStyle.closeButton(plugin));
         player.openInventory(inventory);
+    }
+
+    /** Null when the event can be started; otherwise the messages.yml key explaining why not. */
+    private String unavailableReason(EventType type) {
+        if (eventManager.isEventDisabled(type)) {
+            return "start-gui-unavailable-disabled";
+        }
+        if (plugin.maps().usableMapsFor(type).isEmpty()) {
+            return "start-gui-unavailable-setup";
+        }
+        return null;
     }
 
     public void open(Player player) {
@@ -67,15 +91,33 @@ public final class EventVoteGui {
             plugin.messages().send(player, "vote-not-active");
             return;
         }
-        Inventory inventory = Bukkit.createInventory(new VoteHolder(), 27, "Event Vote");
-        int slot = 11;
-        for (Map.Entry<EventType, Integer> entry : session.votes().entrySet()) {
+        Inventory inventory = Bukkit.createInventory(new VoteHolder(), 27, GuiStyle.title("Event Vote"));
+        populateVote(inventory, player, session);
+        player.openInventory(inventory);
+    }
+
+    /** (Re)build the vote items inside an existing inventory so clicks refresh in place (E2). */
+    private void populateVote(Inventory inventory, Player player, EventSession session) {
+        GuiStyle.fill(inventory);
+        List<Map.Entry<EventType, Integer>> entries = new ArrayList<>(session.votes().entrySet());
+        int slot = GuiStyle.centeredStart(9, entries.size());
+        EventType mine = lastVotes.get(player.getUniqueId());
+        for (Map.Entry<EventType, Integer> entry : entries) {
+            if (slot >= 18) {
+                break;
+            }
             EventDefinition definition = plugin.eventRegistry().definition(entry.getKey());
             if (definition != null) {
-                inventory.setItem(slot++, voteItem(definition, entry.getValue()));
+                inventory.setItem(slot++, voteItem(definition, entry.getValue(), entry.getKey() == mine));
             }
         }
-        player.openInventory(inventory);
+        // No live vote-countdown accessor exists on EventManager/EventSession, so the clock
+        // shows the configured vote window (schedule.vote-phase-seconds); see the batch report.
+        long voteSeconds = plugin.getConfig().getLong("schedule.vote-phase-seconds", 60L);
+        inventory.setItem(22, GuiStyle.button(Material.CLOCK,
+                plugin.messages().format("vote-gui-time-left", Map.of("time", GuiStyle.formatDuration(voteSeconds))),
+                List.of()));
+        inventory.setItem(26, GuiStyle.closeButton(plugin));
     }
 
     public void handleClick(InventoryClickEvent event) {
@@ -91,16 +133,24 @@ public final class EventVoteGui {
         if (current == null || current.getType() == Material.AIR || !current.hasItemMeta()) {
             return;
         }
+        if (current.getType() == Material.BARRIER) {
+            player.closeInventory();
+            return;
+        }
         PersistentDataContainer pdc = current.getItemMeta().getPersistentDataContainer();
         String typeName = pdc.get(eventTypeKey, PersistentDataType.STRING);
         if (typeName == null || typeName.isBlank()) {
+            // Filler, clock and greyed-out (unavailable) start items land here: click does nothing.
             return;
         }
         EventType eventType = EventType.valueOf(typeName);
         if (holder instanceof StartHolder) {
-            player.closeInventory();
             EventDefinition definition = plugin.eventRegistry().definition(eventType);
-            if (definition == null || !eventManager.startManualVote(player, definition, false)) {
+            if (definition == null || unavailableReason(eventType) != null) {
+                return;
+            }
+            player.closeInventory();
+            if (!eventManager.startManualVote(player, definition, false)) {
                 plugin.messages().send(player, "event-start-failed", Map.of(
                         "reason", eventManager.manualStartFailureReason(player, definition, false)
                 ));
@@ -108,7 +158,11 @@ public final class EventVoteGui {
             return;
         }
         eventManager.castVote(player, eventType);
-        open(player);
+        lastVotes.put(player.getUniqueId(), eventType);
+        EventSession session = eventManager.session();
+        if (session != null && session.phase() == EventPhase.VOTE) {
+            populateVote(event.getInventory(), player, session);
+        }
     }
 
     public void closeVoteViews() {
@@ -119,15 +173,36 @@ public final class EventVoteGui {
         }
     }
 
-    private ItemStack voteItem(EventDefinition definition, int votes) {
-        ItemStack item = new ItemStack(definition.icon(), Math.max(1, Math.min(64, votes)));
+    private ItemStack voteItem(EventDefinition definition, int votes, boolean mine) {
+        ItemStack item = new ItemStack(definition.icon());
         ItemMeta meta = item.getItemMeta();
         meta.setDisplayName(ChatColor.YELLOW + definition.displayName());
-        meta.setLore(List.of(
-                ChatColor.GRAY + "Votes: " + ChatColor.WHITE + votes,
-                ChatColor.GRAY + definition.description()
-        ));
+        List<String> lore = new ArrayList<>();
+        lore.add(ChatColor.GRAY + definition.description());
+        lore.add(plugin.messages().format("vote-gui-vote-count", Map.of("votes", String.valueOf(votes))));
+        if (mine) {
+            lore.add(plugin.messages().get("vote-gui-your-vote"));
+            meta.addEnchant(Enchantment.UNBREAKING, 1, true);
+            meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
+        }
+        lore.add(plugin.messages().get("vote-gui-click"));
+        meta.setLore(lore);
+        meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
         meta.getPersistentDataContainer().set(eventTypeKey, PersistentDataType.STRING, definition.type().name());
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private ItemStack unavailableItem(EventDefinition definition, String reasonKey) {
+        ItemStack item = new ItemStack(definition.icon());
+        ItemMeta meta = item.getItemMeta();
+        meta.setDisplayName(ChatColor.DARK_GRAY + definition.displayName());
+        // No event-type PDC tag: handleClick treats the item as inert.
+        meta.setLore(List.of(
+                ChatColor.GRAY + definition.description(),
+                plugin.messages().get(reasonKey)
+        ));
+        meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
         item.setItemMeta(meta);
         return item;
     }
@@ -140,11 +215,18 @@ public final class EventVoteGui {
                 ? ChatColor.GOLD + "Cost: " + ChatColor.WHITE + "$"
                         + MoneyFormat.format(cost) + ChatColor.GOLD + " to start"
                 : ChatColor.GOLD + "Cost: " + ChatColor.WHITE + "Free" + ChatColor.GOLD + " for you";
+        int minPlayers = plugin.getConfig().getInt("events.min-players", 2);
+        long duration = plugin.getConfig().getLong("schedule.active-phase-seconds", 600L);
+        double reward = plugin.getConfig().getDouble("economy.winner-reward", 100.0D);
         meta.setLore(List.of(
                 ChatColor.GRAY + definition.description(),
                 costLine,
+                plugin.messages().format("start-gui-min-players", Map.of("min", String.valueOf(minPlayers))),
+                plugin.messages().format("start-gui-duration", Map.of("duration", GuiStyle.formatDuration(duration))),
+                plugin.messages().format("start-gui-reward", Map.of("amount", MoneyFormat.format(reward))),
                 ChatColor.GREEN + action
         ));
+        meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
         meta.getPersistentDataContainer().set(eventTypeKey, PersistentDataType.STRING, definition.type().name());
         item.setItemMeta(meta);
         return item;

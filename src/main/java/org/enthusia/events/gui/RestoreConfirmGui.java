@@ -34,7 +34,8 @@ public final class RestoreConfirmGui {
     }
 
     public void open(Player admin, Player target) {
-        Inventory inventory = Bukkit.createInventory(new RestoreHolder(), 27, "Confirm Restore");
+        Inventory inventory = Bukkit.createInventory(new RestoreHolder(), 27, GuiStyle.title("Confirm Restore"));
+        GuiStyle.fill(inventory);
         inventory.setItem(11, item(Material.LIME_CONCRETE, "confirm", target, ChatColor.GREEN + "Confirm Restore", List.of(
                 ChatColor.GRAY + "Restores " + target.getName() + "'s saved event snapshot.",
                 ChatColor.RED + "This overwrites their current inventory and location."
