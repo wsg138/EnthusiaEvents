@@ -149,6 +149,24 @@ public final class SpectatorToolsListener implements Listener {
         }
         if (toolOf(event.getCurrentItem()) != null || toolOf(event.getCursor()) != null) {
             event.setCancelled(true);
+            return;
+        }
+        // Number-key swaps move the hotbar item without it ever being the
+        // current or cursor item; the tool must not be swapped away either.
+        int hotbarButton = event.getHotbarButton();
+        if (hotbarButton >= 0 && toolOf(player.getInventory().getItem(hotbarButton)) != null) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler
+    public void onDrag(org.bukkit.event.inventory.InventoryDragEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player) || !isSpectator(player)) {
+            return;
+        }
+        if (toolOf(event.getOldCursor()) != null
+                || event.getNewItems().values().stream().anyMatch(item -> toolOf(item) != null)) {
+            event.setCancelled(true);
         }
     }
 
