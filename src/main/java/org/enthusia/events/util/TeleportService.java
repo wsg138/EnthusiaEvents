@@ -49,38 +49,20 @@ public final class TeleportService {
                 return;
             }
             destination.setWorld(loadedWorld);
+            World targetWorld = loadedWorld;
             int chunkX = destination.getBlockX() >> 4;
             int chunkZ = destination.getBlockZ() >> 4;
-            Chunk chunk = loadedWorld.getChunkAt(chunkX, chunkZ);
-            if (!chunk.isLoaded() && !chunk.load(true)) {
-                plugin.getLogger().warning("Teleport failed for " + player.getName() + " (" + reason
-                        + "): could not load chunk " + chunkX + "," + chunkZ + " in " + worldName + ".");
-                result.complete(false);
-                return;
-            }
-            chunk.addPluginChunkTicket(plugin);
-            result.whenComplete((ignored, throwable) -> Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                if (chunk.isLoaded()) {
-                    chunk.removePluginChunkTicket(plugin);
-                }
-            }, 200L));
-            if (!player.getWorld().getUID().equals(loadedWorld.getUID())) {
-                attemptSyncTeleport(plugin, player, destination, reason, result, worldName, chunkX, chunkZ, chunk, 1);
-                return;
-            }
-            player.teleportAsync(destination).whenComplete((success, throwable) -> {
-                if (throwable != null) {
-                    plugin.getLogger().warning("Teleport failed for " + player.getName() + " (" + reason + "): " + throwable.getMessage());
-                    result.complete(false);
+            // Never load the target chunk synchronously on the main thread: a cold
+            // chunk that still needs a version upgrade can stall the whole server
+            // indefinitely (defect D1). Load it through Paper's async chunk API
+            // and finish the teleport once the chunk is ready.
+            targetWorld.getChunkAtAsync(chunkX, chunkZ, true).whenComplete((chunk, throwable) -> {
+                if (!Bukkit.isPrimaryThread()) {
+                    Bukkit.getScheduler().runTask(plugin, () ->
+                            onTeleportChunkReady(plugin, player, destination, reason, result, targetWorld, chunk, throwable));
                     return;
                 }
-                if (!Boolean.TRUE.equals(success)) {
-                    Bukkit.getScheduler().runTask(plugin, () -> {
-                        attemptSyncTeleport(plugin, player, destination, reason, result, worldName, chunkX, chunkZ, chunk, 1);
-                    });
-                    return;
-                }
-                result.complete(true);
+                onTeleportChunkReady(plugin, player, destination, reason, result, targetWorld, chunk, throwable);
             });
         };
         if (Bukkit.isPrimaryThread()) {
@@ -89,6 +71,52 @@ public final class TeleportService {
             Bukkit.getScheduler().runTask(plugin, task);
         }
         return result;
+    }
+
+    private static void onTeleportChunkReady(JavaPlugin plugin, Player player, Location destination, String reason,
+                                             CompletableFuture<Boolean> result, World loadedWorld,
+                                             Chunk chunk, Throwable throwable) {
+        String worldName = loadedWorld.getName();
+        int chunkX = destination.getBlockX() >> 4;
+        int chunkZ = destination.getBlockZ() >> 4;
+        if (throwable != null || chunk == null) {
+            plugin.getLogger().warning("Teleport failed for " + player.getName() + " (" + reason
+                    + "): could not load chunk " + chunkX + "," + chunkZ + " in " + worldName + "."
+                    + (throwable == null ? "" : " " + throwable.getMessage()));
+            result.complete(false);
+            return;
+        }
+        if (!player.isOnline()) {
+            result.complete(false);
+            return;
+        }
+        if (player.isInsideVehicle()) {
+            player.leaveVehicle();
+        }
+        chunk.addPluginChunkTicket(plugin);
+        result.whenComplete((ignored, failure) -> Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (chunk.isLoaded()) {
+                chunk.removePluginChunkTicket(plugin);
+            }
+        }, 200L));
+        if (!player.getWorld().getUID().equals(loadedWorld.getUID())) {
+            attemptSyncTeleport(plugin, player, destination, reason, result, worldName, chunkX, chunkZ, chunk, 1);
+            return;
+        }
+        player.teleportAsync(destination).whenComplete((success, failure) -> {
+            if (failure != null) {
+                plugin.getLogger().warning("Teleport failed for " + player.getName() + " (" + reason + "): " + failure.getMessage());
+                result.complete(false);
+                return;
+            }
+            if (!Boolean.TRUE.equals(success)) {
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    attemptSyncTeleport(plugin, player, destination, reason, result, worldName, chunkX, chunkZ, chunk, 1);
+                });
+                return;
+            }
+            result.complete(true);
+        });
     }
 
     private static void attemptSyncTeleport(JavaPlugin plugin, Player player, Location destination, String reason,

@@ -37,6 +37,7 @@ import org.enthusia.events.reset.ArenaResetService;
 import org.enthusia.events.scoreboard.EventScoreboardService;
 import org.enthusia.events.stats.EventStatsService;
 import org.enthusia.events.trophy.PodiumService;
+import org.enthusia.events.util.ChunkPreloader;
 import org.enthusia.events.util.LocationCodec;
 import org.enthusia.events.util.TeleportService;
 
@@ -48,6 +49,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1614,6 +1617,17 @@ public final class EventManager {
             plugin.getLogger().warning("Skipping oversized Block Party prestart floor update (" + blocks + " blocks). Resize the color floor.");
             return;
         }
+        // Load the floor's chunks asynchronously (defect D1): painting up to
+        // 20,000 blocks across cold chunks would otherwise force synchronous
+        // chunk loads on the main thread at session start.
+        ChunkPreloader.runWhenLoaded(plugin, world,
+                ChunkPreloader.regionChunks(minX, maxX, minZ, maxZ),
+                "Block Party floor",
+                () -> paintBlockPartyFloor(world, colors, minX, minY, minZ, maxX, maxY, maxZ));
+    }
+
+    private void paintBlockPartyFloor(org.bukkit.World world, Material[] colors,
+                                      int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         ThreadLocalRandom random = ThreadLocalRandom.current();
         for (int x = minX; x <= maxX; x++) {
             for (int y = minY; y <= maxY; y++) {
@@ -2565,19 +2579,35 @@ public final class EventManager {
         if (map == null || (type != EventType.SKYWARS && type != EventType.BEDWARS)) {
             return;
         }
+        Map<org.bukkit.World, List<Map.Entry<Integer, Location>>> chestsByWorld = new LinkedHashMap<>();
+        Map<org.bukkit.World, Set<Long>> chunksByWorld = new LinkedHashMap<>();
         for (Map.Entry<Integer, List<Location>> entry : map.chests().entrySet()) {
             for (Location location : entry.getValue()) {
                 if (location == null || location.getWorld() == null) {
                     continue;
                 }
-                BlockState state = location.getBlock().getState();
-                if (!(state instanceof Container container)) {
-                    continue;
-                }
-                Inventory inventory = container.getInventory();
-                inventory.clear();
-                placeLootRandomly(inventory, lootTableService.roll(type, entry.getKey()));
+                chestsByWorld.computeIfAbsent(location.getWorld(), ignored -> new ArrayList<>())
+                        .add(Map.entry(entry.getKey(), location));
+                chunksByWorld.computeIfAbsent(location.getWorld(), ignored -> new LinkedHashSet<>())
+                        .add(ChunkPreloader.chunkKey(location.getBlockX() >> 4, location.getBlockZ() >> 4));
             }
+        }
+        // Load the chest chunks asynchronously (defect D1) instead of forcing
+        // synchronous chunk loads through Location#getBlock at session start.
+        chestsByWorld.forEach((world, chests) -> ChunkPreloader.runWhenLoaded(plugin, world,
+                chunksByWorld.get(world), "event chest loot", () -> fillMapContainers(chests, type)));
+    }
+
+    private void fillMapContainers(List<Map.Entry<Integer, Location>> chests, EventType type) {
+        for (Map.Entry<Integer, Location> entry : chests) {
+            Location location = entry.getValue();
+            BlockState state = location.getBlock().getState();
+            if (!(state instanceof Container container)) {
+                continue;
+            }
+            Inventory inventory = container.getInventory();
+            inventory.clear();
+            placeLootRandomly(inventory, lootTableService.roll(type, entry.getKey()));
         }
     }
 

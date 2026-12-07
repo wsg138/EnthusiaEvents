@@ -30,6 +30,7 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.enthusia.events.EnthusiaEventsPlugin;
+import org.enthusia.events.util.ChunkPreloader;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -264,17 +265,29 @@ public final class EventSessionHardeningListener implements Listener {
         if (world == null) {
             return;
         }
-        int minChunkX = ((int) Math.floor(map.region().minX())) >> 4;
-        int maxChunkX = ((int) Math.floor(map.region().maxX())) >> 4;
-        int minChunkZ = ((int) Math.floor(map.region().minZ())) >> 4;
-        int maxChunkZ = ((int) Math.floor(map.region().maxZ())) >> 4;
-        for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
-            for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
-                Chunk chunk = world.getChunkAt(chunkX, chunkZ);
-                for (BlockState state : chunk.getTileEntities()) {
-                    if (state instanceof Chest chest && map.region().contains(state.getLocation())) {
-                        chest.getInventory().clear();
-                    }
+        int minBlockX = (int) Math.floor(map.region().minX());
+        int maxBlockX = (int) Math.floor(map.region().maxX());
+        int minBlockZ = (int) Math.floor(map.region().minZ());
+        int maxBlockZ = (int) Math.floor(map.region().maxZ());
+        // Load the region's chunks asynchronously (defect D1): touching every
+        // chunk of the map region with a synchronous load can stall the server
+        // on cold chunks at session start.
+        Set<Long> regionChunks = ChunkPreloader.regionChunks(minBlockX, maxBlockX, minBlockZ, maxBlockZ);
+        ChunkPreloader.runWhenLoaded(plugin, world, regionChunks, "BedWars chest clearing",
+                () -> clearLoadedBedWarsChests(map, world, regionChunks));
+    }
+
+    private void clearLoadedBedWarsChests(EventMap map, World world, Set<Long> regionChunks) {
+        for (long key : regionChunks) {
+            int chunkX = ChunkPreloader.chunkX(key);
+            int chunkZ = ChunkPreloader.chunkZ(key);
+            if (!world.isChunkLoaded(chunkX, chunkZ)) {
+                continue;
+            }
+            Chunk chunk = world.getChunkAt(chunkX, chunkZ);
+            for (BlockState state : chunk.getTileEntities()) {
+                if (state instanceof Chest chest && map.region().contains(state.getLocation())) {
+                    chest.getInventory().clear();
                 }
             }
         }

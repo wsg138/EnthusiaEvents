@@ -26,6 +26,7 @@ import org.bukkit.event.vehicle.VehicleMoveEvent;
 import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.util.Vector;
 import org.enthusia.events.EnthusiaEventsPlugin;
+import org.enthusia.events.util.ChunkPreloader;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -391,11 +392,16 @@ public final class BoatRaceService implements Listener {
             plugin.getLogger().warning("Skipping oversized Boat Race release wall update (" + blocks + " blocks).");
             return;
         }
-        for (int chunkX = minX >> 4; chunkX <= maxX >> 4; chunkX++) {
-            for (int chunkZ = minZ >> 4; chunkZ <= maxZ >> 4; chunkZ++) {
-                world.getChunkAt(chunkX, chunkZ).load(true);
-            }
-        }
+        // Load the wall's chunks asynchronously (defect D1): a synchronous load
+        // of a cold chunk on this start path can stall the whole server.
+        World targetWorld = world;
+        ChunkPreloader.runWhenLoaded(plugin, targetWorld,
+                ChunkPreloader.regionChunks(minX, maxX, minZ, maxZ),
+                "Boat Race release wall",
+                () -> applyReleaseWall(targetWorld, minX, minY, minZ, maxX, maxY, maxZ, checkered));
+    }
+
+    private void applyReleaseWall(World world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ, boolean checkered) {
         for (int x = minX; x <= maxX; x++) {
             for (int y = minY; y <= maxY; y++) {
                 for (int z = minZ; z <= maxZ; z++) {
