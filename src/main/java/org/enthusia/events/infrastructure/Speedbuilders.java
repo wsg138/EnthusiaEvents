@@ -134,7 +134,7 @@ public final class Speedbuilders implements Listener {
         if (!current()) { stop(); return; }
         round++;
         phase = "preparing";
-        players(p -> plugin.messages().send(p, "speedbuilders-phase-preparing"));
+        players(p -> plugin.messages().send(p, "speedbuilders-round-preparing", Map.of("round", String.valueOf(round))));
         mutatePlots(true, () -> {
             phase = "memory";
             players(p -> { p.setGameMode(GameMode.ADVENTURE); p.getInventory().clear(); plugin.messages().send(p, "speedbuilders-round-memorize", Map.of("round", String.valueOf(round))); });
@@ -144,7 +144,7 @@ public final class Speedbuilders implements Listener {
     @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops") // Distinct inventory stacks are required per player and stack.
     private void build() {
         phase = "clearing";
-        players(p -> plugin.messages().send(p, "speedbuilders-phase-clearing"));
+        players(p -> plugin.messages().send(p, "speedbuilders-round-clearing"));
         mutatePlots(false, () -> {
             phase = BUILD_PHASE;
             players(p -> {
@@ -160,7 +160,7 @@ public final class Speedbuilders implements Listener {
     }
     private void score() {
         phase = "scoring";
-        players(p -> { p.setGameMode(GameMode.ADVENTURE); p.getInventory().clear(); plugin.messages().send(p, "speedbuilders-phase-scoring"); });
+        players(p -> { p.setGameMode(GameMode.ADVENTURE); p.getInventory().clear(); plugin.messages().send(p, "speedbuilders-round-scoring"); });
         try {
             World world = plugin.getServer().getWorld(tracked.selectedMap().worldName());
             for (var entry : plots.entrySet()) {

@@ -31,6 +31,7 @@ class MessagesResourceTest {
             "title-countdown", "title-countdown-subtitle", "title-go", "title-go-subtitle",
             "title-victory", "title-victory-subtitle", "title-victory-subtitle-paid",
             "title-eliminated", "title-vote-winner", "title-vote-winner-subtitle",
+            "speedbuilders-round-preparing", "speedbuilders-round-clearing", "speedbuilders-round-scoring",
             "speedbuilders-round-memorize", "speedbuilders-build", "speedbuilders-score",
             "speedbuilders-complete", "speedbuilders-actionbar",
             "speedbuilders-phase-preparing", "speedbuilders-phase-memory", "speedbuilders-phase-clearing",

@@ -67,13 +67,9 @@ public final class EventToolsGui implements Listener {
     private String displayName(EventType type) {
         EventDefinition definition = plugin.eventRegistry().definition(type);
         if (definition != null) return definition.displayName();
-        String[] parts = type.name().toLowerCase(Locale.ROOT).split("_");
-        StringBuilder builder = new StringBuilder();
-        for (String part : parts) {
-            if (!builder.isEmpty()) builder.append(' ');
-            builder.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
-        }
-        return builder.toString();
+        // No derived names (audit C3): show the raw constant so a missing
+        // registry entry is obvious instead of silently misspelled.
+        return type.name();
     }
     public void browse(Player player) {
         Inventory inv = inventory(new View("browse", null, 0, 0), GuiStyle.title("Events • Browse"));

@@ -417,35 +417,43 @@ public final class EventManager {
         return true;
     }
 
+    /** Display name for a type, falling back to the config key name when the type is not registered. */
+    private String displayNameFor(EventType type) {
+        EventDefinition definition = registry.definition(type);
+        return definition != null ? definition.displayName() : type.name();
+    }
+
     public String forcedStartFailureReason(EventType type) {
-        if (isArenaResetting()) return "the previous arena reset is pending; staff can retry it with /ee resetarena";
+        // Same sentence standard as manualStartFailureReason (audit C8):
+        // capitalised, display names, no embedded staff instructions.
+        if (isArenaResetting()) return "The previous arena reset is still pending.";
         if (session != null) {
-            return "a " + session.definition().displayName() + " event is already running";
+            return "A " + session.definition().displayName() + " event is already running.";
         }
         if (registry.definition(type) == null) {
-            return type.name() + " is not enabled in config.yml";
+            return type.name() + " is not enabled in config.yml.";
         }
         if (isEventDisabled(type)) {
-            return type.name() + " is disabled by staff";
+            return displayNameFor(type) + " is disabled by staff.";
         }
         if (mapSetupService.usableMapsFor(type).isEmpty()) {
-            return type.name() + " has no completed map setup";
+            return displayNameFor(type) + " has no completed map setup.";
         }
-        return "start conditions were not met";
+        return "Start conditions were not met.";
     }
 
     public String privateStartFailureReason(EventType type) {
-        if (isArenaResetting()) return "the previous arena reset is pending; staff can retry it with /ee resetarena";
+        if (isArenaResetting()) return "The previous arena reset is still pending.";
         if (session != null) {
-            return "a " + session.definition().displayName() + " event is already running";
+            return "A " + session.definition().displayName() + " event is already running.";
         }
         if (registry.definition(type) == null) {
-            return type.name() + " is not enabled in config.yml";
+            return type.name() + " is not enabled in config.yml.";
         }
         if (mapSetupService.usableMapsFor(type).isEmpty()) {
-            return type.name() + " has no completed map setup";
+            return displayNameFor(type) + " has no completed map setup.";
         }
-        return "start conditions were not met";
+        return "Start conditions were not met.";
     }
 
     public boolean isEventDisabled(EventType type) {
@@ -497,7 +505,7 @@ public final class EventManager {
         String auto = plugin.getConfig().getBoolean("schedule.enabled", false) ? "enabled" : "disabled";
         String disabled = disabledEvents().isEmpty()
                 ? "none"
-                : disabledEvents().stream().map(Enum::name).collect(Collectors.joining(", "));
+                : disabledEvents().stream().map(this::displayNameFor).collect(Collectors.joining(", "));
         return "Active: " + active + " | Autostart: " + auto + " | Disabled: " + disabled;
     }
 
@@ -2500,6 +2508,7 @@ public final class EventManager {
         loser.getInventory().setItemInOffHand(null);
         loser.setGameMode(GameMode.SPECTATOR);
         sendEliminationMessage(loser, reason);
+        equipSpectator(loser);
 
         Player winner = winnerId == null ? null : Bukkit.getPlayer(winnerId);
         if (winnerId != null && session.participants().contains(winnerId)) {
@@ -2631,6 +2640,7 @@ public final class EventManager {
         loser.getInventory().setItemInOffHand(null);
         loser.setGameMode(GameMode.SPECTATOR);
         sendEliminationMessage(loser, reason);
+        equipSpectator(loser);
 
         boolean teammateAlive = losingTeam.stream()
                 .filter(uuid -> !uuid.equals(loser.getUniqueId()))

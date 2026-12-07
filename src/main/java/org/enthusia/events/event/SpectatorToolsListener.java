@@ -127,6 +127,31 @@ public final class SpectatorToolsListener implements Listener {
         spectator.openInventory(inventory);
     }
 
+    /**
+     * The tools are explicitly pinned, not just implicitly protected by
+     * spectator gamemode: a spectator can never drop them or move them out
+     * of their hotbar slots.
+     */
+    @EventHandler
+    public void onDrop(org.bukkit.event.player.PlayerDropItemEvent event) {
+        if (isSpectator(event.getPlayer()) && toolOf(event.getItemDrop().getItemStack()) != null) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler
+    public void onOwnInventoryClick(InventoryClickEvent event) {
+        if (event.getInventory().getHolder() instanceof TeleporterHolder) {
+            return;
+        }
+        if (!(event.getWhoClicked() instanceof Player player) || !isSpectator(player)) {
+            return;
+        }
+        if (toolOf(event.getCurrentItem()) != null || toolOf(event.getCursor()) != null) {
+            event.setCancelled(true);
+        }
+    }
+
     @EventHandler
     public void onTeleporterClick(InventoryClickEvent event) {
         if (!(event.getInventory().getHolder() instanceof TeleporterHolder)) {

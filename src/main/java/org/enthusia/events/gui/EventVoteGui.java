@@ -36,6 +36,7 @@ public final class EventVoteGui {
     private final NamespacedKey eventTypeKey;
     /** Last vote this GUI recorded per player; EventManager keeps the real tally private. */
     private final Map<UUID, EventType> lastVotes = new ConcurrentHashMap<>();
+    private UUID lastVoteSessionId;
 
     public EventVoteGui(EnthusiaEventsPlugin plugin, EventManager eventManager) {
         this.plugin = plugin;
@@ -99,6 +100,14 @@ public final class EventVoteGui {
     /** (Re)build the vote items inside an existing inventory so clicks refresh in place (E2). */
     private void populateVote(Inventory inventory, Player player, EventSession session) {
         GuiStyle.fill(inventory);
+        // The lastVotes mirror is only valid inside the session it was cast
+        // in: EventManager clears playerVotes at session end, so without
+        // this reset a previous session's pick would glow as "your vote"
+        // in the next vote (second-check defect).
+        if (!session.id().equals(lastVoteSessionId)) {
+            lastVotes.clear();
+            lastVoteSessionId = session.id();
+        }
         List<Map.Entry<EventType, Integer>> entries = new ArrayList<>(session.votes().entrySet());
         int slot = GuiStyle.centeredStart(9, entries.size());
         EventType mine = eventManager.playerVote(player.getUniqueId());
@@ -168,6 +177,8 @@ public final class EventVoteGui {
     }
 
     public void closeVoteViews() {
+        lastVotes.clear();
+        lastVoteSessionId = null;
         for (Player player : Bukkit.getOnlinePlayers()) {
             if (player.getOpenInventory().getTopInventory().getHolder() instanceof VoteHolder) {
                 player.closeInventory();

@@ -106,15 +106,9 @@ public final class EventRegistry {
         if (explicit != null) {
             return explicit;
         }
-        String[] parts = type.name().toLowerCase(Locale.ROOT).split("_");
-        StringBuilder builder = new StringBuilder();
-        for (String part : parts) {
-            if (!builder.isEmpty()) {
-                builder.append(' ');
-            }
-            builder.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
-        }
-        return builder.toString();
+        // No derived names: an unregistered type shows its raw constant so
+        // the missing entry is obvious instead of silently misspelled.
+        return type.name();
     }
 
     private String descriptionFor(EventType type) {
