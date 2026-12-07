@@ -2846,21 +2846,28 @@ public final class EventManager {
     }
 
     private void prepareBracketTeam(List<UUID> team, List<Map.Entry<String, Location>> spawns, int teamIndex) {
-        for (int offset = 0; offset < team.size(); offset++) {
-            UUID uuid = team.get(offset);
-            Location spawn = bracketTeamSpawn(spawns, teamIndex, offset);
+        for (UUID uuid : team) {
+            Location spawn = bracketTeamSpawn(spawns, teamIndex);
             prepareBracketPlayer(uuid, spawn, teamIndex);
             session.participants().add(uuid);
             session.spectators().remove(uuid);
         }
     }
 
-    private Location bracketTeamSpawn(List<Map.Entry<String, Location>> spawns, int teamIndex, int offset) {
+    private Location bracketTeamSpawn(List<Map.Entry<String, Location>> spawns, int teamIndex) {
         if (spawns.isEmpty()) {
             return null;
         }
-        int index = Math.min(spawns.size() - 1, (teamIndex * 2) + offset);
-        return spawns.get(index).getValue();
+        return spawns.get(bracketTeamSpawnIndex(spawns.size(), teamIndex)).getValue();
+    }
+
+    // Team-bracket maps define one spawn point per team (team-1-spawn,
+    // team-2-spawn), shared by both members — the same convention the
+    // respawn and spawn-protection lookups use. Indexing per player
+    // ((teamIndex * 2) + member offset) put team 1's second member on
+    // team 2's point whenever a map defines exactly two spawns (FIX-9).
+    static int bracketTeamSpawnIndex(int spawnCount, int teamIndex) {
+        return Math.min(spawnCount - 1, Math.max(0, teamIndex));
     }
 
     private void prepareWaitingBracketPlayers() {
