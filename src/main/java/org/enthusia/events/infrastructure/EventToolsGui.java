@@ -13,15 +13,25 @@ import org.bukkit.inventory.ItemStack;
 import org.enthusia.events.EnthusiaEventsPlugin;
 import org.enthusia.events.config.EventConfigService;
 import org.enthusia.events.event.*;
+import org.enthusia.events.gui.GuiStyle;
 import org.enthusia.events.loot.LootTableService;
+import org.enthusia.events.util.MoneyFormat;
 import java.util.*;
 
 /** Read-only inventory views. Persistent edits use explicit validated staff commands. */
 public final class EventToolsGui implements Listener {
     private static final int CONTENT_SLOTS = 45;
     private static final int ACTION_SLOT = 49;
+    private static final int CLOSE_SLOT = 50;
     private static final int NEXT_SLOT = 53;
     private static final int READINESS_SLOT = 31;
+    /** Centred 7-wide grid over four rows, matching the stats GUI layout (E6). */
+    private static final int[] BROWSE_SLOTS = {
+            10, 11, 12, 13, 14, 15, 16,
+            19, 20, 21, 22, 23, 24, 25,
+            28, 29, 30, 31, 32, 33, 34,
+            37, 38, 39, 40, 41, 42, 43
+    };
     private final EnthusiaEventsPlugin plugin;
     private final EventManager manager;
     private final MapSetupService maps;
@@ -38,56 +48,107 @@ public final class EventToolsGui implements Listener {
         var item = new ItemStack(material);
         var meta = item.getItemMeta();
         meta.setDisplayName("§6" + name);
-        meta.setLore(lore.stream().map(line -> "§7" + line).toList());
+        meta.setLore(lore.stream().map(line -> line.startsWith("§") ? line : "§7" + line).toList());
+        item.setItemMeta(meta); return item;
+    }
+    /** Item whose name/lore already carry their colours (e.g. messages.yml lines). */
+    private ItemStack itemRaw(Material material, String name, List<String> lore) {
+        var item = new ItemStack(material);
+        var meta = item.getItemMeta();
+        meta.setDisplayName(name);
+        meta.setLore(lore);
         item.setItemMeta(meta); return item;
     }
     private Inventory inventory(View view, String title) {
-        return Bukkit.createInventory(view, 54, title);
+        Inventory inv = Bukkit.createInventory(view, 54, title);
+        GuiStyle.fill(inv);
+        return inv;
+    }
+    private String displayName(EventType type) {
+        EventDefinition definition = plugin.eventRegistry().definition(type);
+        if (definition != null) return definition.displayName();
+        String[] parts = type.name().toLowerCase(Locale.ROOT).split("_");
+        StringBuilder builder = new StringBuilder();
+        for (String part : parts) {
+            if (!builder.isEmpty()) builder.append(' ');
+            builder.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+        }
+        return builder.toString();
     }
     public void browse(Player player) {
-        Inventory inv = inventory(new View("browse", null, 0, 0), "Events • Browse");
-        int slot = 0;
-        for (EventType type : EventType.values()) {
+        Inventory inv = inventory(new View("browse", null, 0, 0), GuiStyle.title("Events • Browse"));
+        EventType[] types = EventType.values();
+        for (int i = 0; i < types.length && i < BROWSE_SLOTS.length; i++) {
+            EventType type = types[i];
             EventDefinition definition = plugin.eventRegistry().definition(type);
             boolean enabled = definition != null && !manager.isEventDisabled(type);
             String availability = !enabled ? "Disabled" : maps.usableMapsFor(type).isEmpty() ? "Needs map setup"
                     : manager.isArenaResetting() ? "Arena resetting" : manager.hasSession() ? "Starts temporarily unavailable" : "Available";
-            inv.setItem(slot++, item(settings.icon(type), type.name().replace('_', ' '), List.of(
+            inv.setItem(BROWSE_SLOTS[i], item(settings.icon(type), displayName(type), List.of(
                     settings.description(type), availability,
-                    "Minimum / ready: " + settings.minPlayers(type, 2) + " / " + settings.readyPlayers(type, 2),
-                    "Duration: " + settings.activePhaseSeconds(type, 300) + " seconds",
-                    "Winner reward: " + settings.winnerReward(type, 100), "Click for details")));
+                    plugin.messages().format("browse-gui-min-players", Map.of("min",
+                            String.valueOf(settings.minPlayers(type, plugin.getConfig().getInt("events.min-players", 2))))),
+                    plugin.messages().format("browse-gui-duration", Map.of("duration",
+                            GuiStyle.formatDuration(settings.activePhaseSeconds(type, 300)))),
+                    plugin.messages().format("browse-gui-reward", Map.of("amount",
+                            MoneyFormat.format(settings.winnerReward(type, plugin.getConfig().getDouble("economy.winner-reward", 100.0D))))),
+                    "Click for details")));
         }
         inv.setItem(ACTION_SLOT, item(Material.CLOCK, "Schedule", List.of(scheduleLabel(), "Click to inspect schedule")));
+        inv.setItem(CLOSE_SLOT, GuiStyle.closeButton(plugin));
         player.openInventory(inv);
     }
     public String scheduleLabel() {
-        if (!plugin.getConfig().getBoolean("schedule.enabled", false)) return "Automatic voting is off";
-        return "Next hourly vote: " + manager.nextHourlyVoteLabel() + " (server time)";
+        if (!plugin.getConfig().getBoolean("schedule.enabled", false)) {
+            return plugin.messages().get("schedule-gui-votes-off");
+        }
+        return plugin.messages().format("schedule-gui-next-vote", Map.of("time", manager.nextHourlyVoteLabel()));
     }
     public void schedule(Player player) {
-        Inventory inv = inventory(new View("schedule", null, 0, 0), "Events • Schedule");
-        inv.setItem(22, item(Material.CLOCK, "Hourly vote", List.of(scheduleLabel(),
-                "A vote chooses an event; this is not a guaranteed start.", "Minimum players and map readiness still apply.")));
-        back(inv); player.openInventory(inv);
+        Inventory inv = inventory(new View("schedule", null, 0, 0), GuiStyle.title("Events • Schedule"));
+        boolean enabled = plugin.getConfig().getBoolean("schedule.enabled", false);
+        inv.setItem(13, itemRaw(Material.CLOCK, "§6Hourly vote", List.of(scheduleLabel(),
+                "§7A vote chooses an event; this is not a guaranteed start.",
+                "§7Minimum players and map readiness still apply.")));
+        inv.setItem(29, itemRaw(Material.LEVER, "§6Autostart", List.of(
+                plugin.messages().format("schedule-gui-autostart", Map.of("state", enabled ? "enabled" : "disabled")))));
+        // EventManager exposes no queue peek, so the panel can only report the empty state;
+        // a queued definition becomes visible once EventManager grows an accessor.
+        inv.setItem(31, itemRaw(Material.CHEST, "§6Queue", List.of(
+                plugin.messages().get("schedule-gui-queue-empty"))));
+        List<EventType> disabled = manager.disabledEvents();
+        inv.setItem(33, itemRaw(Material.BARRIER, "§6Disabled events", List.of(disabled.isEmpty()
+                ? plugin.messages().get("schedule-gui-disabled-none")
+                : plugin.messages().format("schedule-gui-disabled", Map.of("events",
+                        String.join(", ", disabled.stream().map(this::displayName).toList()))))));
+        back(inv);
+        inv.setItem(CLOSE_SLOT, GuiStyle.closeButton(plugin));
+        player.openInventory(inv);
     }
     private void back(Inventory inv) { inv.setItem(ACTION_SLOT, item(Material.ARROW, "Browse events", List.of("Click to return"))); }
     public void details(Player player, EventType type) {
-        Inventory inv = inventory(new View("details", type, 0, 0), "Events • " + type.name());
-        inv.setItem(22, item(settings.icon(type), type.name(), List.of(settings.description(type),
+        Inventory inv = inventory(new View("details", type, 0, 0), GuiStyle.title("Events • " + displayName(type)));
+        inv.setItem(22, item(settings.icon(type), displayName(type), List.of(settings.description(type),
                 "Configured maps: " + maps.mapsFor(type).size(), "Ready maps: " + maps.usableMapsFor(type).size(),
-                "Minimum / ready: " + settings.minPlayers(type, 2) + " / " + settings.readyPlayers(type, 2),
+                plugin.messages().format("browse-gui-min-players", Map.of("min",
+                        String.valueOf(settings.minPlayers(type, plugin.getConfig().getInt("events.min-players", 2))))),
+                plugin.messages().format("browse-gui-duration", Map.of("duration",
+                        GuiStyle.formatDuration(settings.activePhaseSeconds(type, 300)))),
+                plugin.messages().format("browse-gui-reward", Map.of("amount",
+                        MoneyFormat.format(settings.winnerReward(type, plugin.getConfig().getDouble("economy.winner-reward", 100.0D))))),
                 "Use /event start " + type + " to request a start.")));
         if (player.hasPermission("enthusia.events.admin"))
             inv.setItem(READINESS_SLOT, item(Material.COMPARATOR, "Staff readiness", List.of("Click to inspect saved map validation")));
-        back(inv); player.openInventory(inv);
+        back(inv);
+        inv.setItem(CLOSE_SLOT, GuiStyle.closeButton(plugin));
+        player.openInventory(inv);
     }
     public void readiness(Player player, EventType type, int page) {
         if (!player.hasPermission("enthusia.events.admin")) return;
         List<EventMap> list = maps.mapsFor(type);
         int maxPage = Math.max(0, (list.size() - 1) / CONTENT_SLOTS);
         int selectedPage = Math.max(0, Math.min(page, maxPage));
-        Inventory inv = inventory(new View("readiness", type, 0, selectedPage), "Readiness • " + type.name());
+        Inventory inv = inventory(new View("readiness", type, 0, selectedPage), GuiStyle.title("Readiness • " + displayName(type)));
         for (int i = selectedPage * CONTENT_SLOTS; i < Math.min(list.size(), selectedPage * CONTENT_SLOTS + CONTENT_SLOTS); i++) {
             EventMap map = list.get(i);
             inv.setItem(i % CONTENT_SLOTS, readinessItem(map, type));
@@ -119,7 +180,7 @@ public final class EventToolsGui implements Listener {
         int maxPage = sample ? 0 : Math.max(0, (entries.size() - 1) / CONTENT_SLOTS);
         int selectedPage = Math.max(0, Math.min(page, maxPage));
         Inventory inv = inventory(new View(sample ? "sample" : "loot", type, tier, selectedPage),
-                (sample ? "Sample • " : "Loot • ") + type + " " + tier);
+                GuiStyle.title((sample ? "Sample • " : "Loot • ") + displayName(type) + " " + tier));
         if (sample) fillSample(inv, type, tier);
         else fillLootTable(inv, entries, type, tier, selectedPage);
         var caps = lootTables.limits(type, tier);
@@ -143,8 +204,8 @@ public final class EventToolsGui implements Listener {
         }
     }
     private void pagination(Inventory inv, int page, int max) {
-        if (page > 0) inv.setItem(CONTENT_SLOTS, item(Material.ARROW, "Previous", List.of("Click")));
-        if (page < max) inv.setItem(NEXT_SLOT, item(Material.ARROW, "Next", List.of("Click")));
+        if (page > 0) inv.setItem(CONTENT_SLOTS, itemRaw(Material.ARROW, plugin.messages().get("gui-previous-page"), List.of("§7Click")));
+        if (page < max) inv.setItem(NEXT_SLOT, itemRaw(Material.ARROW, plugin.messages().get("gui-next-page"), List.of("§7Click")));
     }
     @EventHandler public void click(InventoryClickEvent event) {
         if (!(event.getView().getTopInventory().getHolder() instanceof View view)) return;
@@ -156,6 +217,10 @@ public final class EventToolsGui implements Listener {
     }
     private void navigate(Player player, View view, int slot) {
         if (!player.isOnline()) return;
+        if (slot == CLOSE_SLOT && (view.kind.equals("browse") || view.kind.equals("schedule") || view.kind.equals("details"))) {
+            player.closeInventory();
+            return;
+        }
         switch (view.kind) {
             case "browse" -> navigateBrowse(player, slot);
             case "loot", "sample" -> navigateLoot(player, view, slot);
@@ -168,8 +233,13 @@ public final class EventToolsGui implements Listener {
     private boolean isPageSlot(int slot) { return slot == CONTENT_SLOTS || slot == NEXT_SLOT; }
     private int nextPage(View view, int slot) { return view.page + (slot == CONTENT_SLOTS ? -1 : 1); }
     private void navigateBrowse(Player player, int slot) {
-        if (slot < EventType.values().length) details(player, EventType.values()[slot]);
-        else if (slot == ACTION_SLOT) schedule(player);
+        for (int i = 0; i < BROWSE_SLOTS.length; i++) {
+            if (BROWSE_SLOTS[i] == slot && i < EventType.values().length) {
+                details(player, EventType.values()[i]);
+                return;
+            }
+        }
+        if (slot == ACTION_SLOT) schedule(player);
     }
     private void navigateLoot(Player player, View view, int slot) {
         if (slot == ACTION_SLOT) loot(player, view.type, view.tier, 0, view.kind.equals("loot"));

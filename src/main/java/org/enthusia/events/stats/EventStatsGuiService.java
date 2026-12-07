@@ -17,6 +17,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.enthusia.events.EnthusiaEventsPlugin;
 import org.enthusia.events.event.EventDefinition;
 import org.enthusia.events.event.EventType;
+import org.enthusia.events.gui.GuiStyle;
 import org.enthusia.events.skin.SkinCache;
 
 import java.util.ArrayList;
@@ -50,21 +51,72 @@ public final class EventStatsGuiService implements Listener {
     }
 
     public void openMain(Player viewer) {
-        Holder holder = new Holder(View.MAIN, null, LeaderboardSort.TOTAL_WINS, 1);
+        openMain(viewer, 1);
+    }
+
+    private void openMain(Player viewer, int page) {
+        List<EventDefinition> events = sortedEvents();
+        int safePage = GuiStyle.clampPage(page, events.size(), EVENT_SLOTS.length);
+        int pages = GuiStyle.pageCount(events.size(), EVENT_SLOTS.length);
+        Holder holder = new Holder(View.MAIN, null, LeaderboardSort.TOTAL_WINS, safePage);
         Inventory inventory = Bukkit.createInventory(holder, 54, ChatColor.DARK_AQUA + "Event Stats");
         holder.inventory(inventory);
         fill(inventory);
         PlayerEventStats stats = statsService.stats(viewer.getUniqueId());
         inventory.setItem(4, playerStatsItem(viewer.getUniqueId(), viewer.getName(), stats, null));
-        List<EventDefinition> events = plugin.eventRegistry().all().stream()
-                .sorted(Comparator.comparing(EventDefinition::displayName))
-                .toList();
-        for (int i = 0; i < events.size() && i < EVENT_SLOTS.length; i++) {
-            EventDefinition definition = events.get(i);
-            inventory.setItem(EVENT_SLOTS[i], eventItem(definition, stats));
+        int from = (safePage - 1) * EVENT_SLOTS.length;
+        for (int i = 0; i < EVENT_SLOTS.length && from + i < events.size(); i++) {
+            inventory.setItem(EVENT_SLOTS[i], eventItem(events.get(from + i), stats));
         }
+        if (safePage > 1) {
+            inventory.setItem(45, button(Material.ARROW, plugin.messages().get("gui-previous-page"), List.of()));
+        }
+        if (safePage < pages) {
+            inventory.setItem(53, button(Material.ARROW, plugin.messages().get("gui-next-page"), List.of()));
+        }
+        inventory.setItem(49, pageIndicator(safePage, pages));
         inventory.setItem(48, button(Material.BOOK, ChatColor.AQUA + "Leaderboards",
                 List.of(ChatColor.GRAY + "View top players by wins", ChatColor.GRAY + "or win ratio.")));
+        inventory.setItem(50, button(Material.BARRIER, ChatColor.RED + "Close", List.of()));
+        viewer.openInventory(inventory);
+    }
+
+    private List<EventDefinition> sortedEvents() {
+        return plugin.eventRegistry().all().stream()
+                .sorted(Comparator.comparing(EventDefinition::displayName))
+                .toList();
+    }
+
+    private ItemStack pageIndicator(int page, int pages) {
+        return button(Material.PAPER, plugin.messages().format("gui-page", Map.of(
+                "page", String.valueOf(page),
+                "pages", String.valueOf(pages))), List.of());
+    }
+
+    /** Event-picker grid for leaderboards (E5): same layout as the main stats view. */
+    private void openEventPicker(Player viewer, LeaderboardSort sort, EventType current, int page) {
+        List<EventDefinition> events = sortedEvents();
+        int safePage = GuiStyle.clampPage(page, events.size(), EVENT_SLOTS.length);
+        int pages = GuiStyle.pageCount(events.size(), EVENT_SLOTS.length);
+        Holder holder = new Holder(View.EVENT_PICKER, current, sort, safePage);
+        Inventory inventory = Bukkit.createInventory(holder, 54, ChatColor.DARK_AQUA + "Event Leaderboard");
+        holder.inventory(inventory);
+        fill(inventory);
+        inventory.setItem(4, button(Material.COMPASS, ChatColor.AQUA + "Event Leaderboard",
+                List.of(plugin.messages().get("leaderboard-pick-event"))));
+        PlayerEventStats stats = statsService.stats(viewer.getUniqueId());
+        int from = (safePage - 1) * EVENT_SLOTS.length;
+        for (int i = 0; i < EVENT_SLOTS.length && from + i < events.size(); i++) {
+            inventory.setItem(EVENT_SLOTS[i], eventItem(events.get(from + i), stats));
+        }
+        if (safePage > 1) {
+            inventory.setItem(45, button(Material.ARROW, plugin.messages().get("gui-previous-page"), List.of()));
+        }
+        if (safePage < pages) {
+            inventory.setItem(53, button(Material.ARROW, plugin.messages().get("gui-next-page"), List.of()));
+        }
+        inventory.setItem(49, pageIndicator(safePage, pages));
+        inventory.setItem(48, button(Material.OAK_DOOR, ChatColor.YELLOW + "Back", List.of()));
         inventory.setItem(50, button(Material.BARRIER, ChatColor.RED + "Close", List.of()));
         viewer.openInventory(inventory);
     }
@@ -83,8 +135,8 @@ public final class EventStatsGuiService implements Listener {
     }
 
     private void openLeaderboard(Player viewer, LeaderboardSort sort, EventType type, int page) {
-        int safePage = Math.max(1, page);
         EventType resolvedType = sort.usesEvent() ? eventTypeOrFirst(type) : type;
+        int safePage = GuiStyle.clampPage(page, leaderboard(sort, resolvedType).size(), LEADERBOARD_SLOTS.length);
         Holder holder = new Holder(View.LEADERBOARD, resolvedType, sort, safePage);
         Inventory inventory = Bukkit.createInventory(holder, 54, ChatColor.DARK_AQUA + "Event Leaderboard");
         holder.inventory(inventory);
@@ -97,14 +149,22 @@ public final class EventStatsGuiService implements Listener {
 
         List<LeaderboardRow> rows = leaderboard(sort, resolvedType);
         int pageSize = LEADERBOARD_SLOTS.length;
+        int pages = GuiStyle.pageCount(rows.size(), pageSize);
         int from = (safePage - 1) * pageSize;
         for (int i = 0; i < pageSize && from + i < rows.size(); i++) {
             inventory.setItem(LEADERBOARD_SLOTS[i], leaderboardItem(from + i + 1, rows.get(from + i), sort, resolvedType));
         }
-        inventory.setItem(45, button(Material.ARROW, ChatColor.YELLOW + "Previous Page", List.of(ChatColor.GRAY + "Page " + Math.max(1, safePage - 1))));
+        if (safePage > 1) {
+            inventory.setItem(45, button(Material.ARROW, plugin.messages().get("gui-previous-page"),
+                    List.of(ChatColor.GRAY + "Page " + (safePage - 1))));
+        }
         inventory.setItem(48, button(Material.OAK_DOOR, ChatColor.YELLOW + "Back", List.of()));
         inventory.setItem(49, button(Material.BARRIER, ChatColor.RED + "Close", List.of()));
-        inventory.setItem(53, button(Material.ARROW, ChatColor.YELLOW + "Next Page", List.of(ChatColor.GRAY + "Page " + (safePage + 1))));
+        inventory.setItem(51, pageIndicator(safePage, pages));
+        if (safePage < pages) {
+            inventory.setItem(53, button(Material.ARROW, plugin.messages().get("gui-next-page"),
+                    List.of(ChatColor.GRAY + "Page " + (safePage + 1))));
+        }
         viewer.openInventory(inventory);
     }
 
@@ -122,9 +182,11 @@ public final class EventStatsGuiService implements Listener {
             return;
         }
         if (holder.view() == View.MAIN) {
-            handleMainClick(player, slot);
+            handleMainClick(player, holder, slot);
         } else if (holder.view() == View.EVENT) {
             handleEventClick(player, holder, slot);
+        } else if (holder.view() == View.EVENT_PICKER) {
+            handleEventPickerClick(player, holder, slot);
         } else {
             handleLeaderboardClick(player, holder, slot);
         }
@@ -140,7 +202,7 @@ public final class EventStatsGuiService implements Listener {
         }
     }
 
-    private void handleMainClick(Player player, int slot) {
+    private void handleMainClick(Player player, Holder holder, int slot) {
         if (slot == 48) {
             openLeaderboard(player, LeaderboardSort.TOTAL_WINS, null, 1);
             return;
@@ -149,12 +211,49 @@ public final class EventStatsGuiService implements Listener {
             player.closeInventory();
             return;
         }
-        List<EventDefinition> events = plugin.eventRegistry().all().stream()
-                .sorted(Comparator.comparing(EventDefinition::displayName))
-                .toList();
-        for (int i = 0; i < EVENT_SLOTS.length && i < events.size(); i++) {
+        List<EventDefinition> events = sortedEvents();
+        int pages = GuiStyle.pageCount(events.size(), EVENT_SLOTS.length);
+        if (slot == 45 && holder.page() > 1) {
+            openMain(player, holder.page() - 1);
+            return;
+        }
+        if (slot == 53 && holder.page() < pages) {
+            openMain(player, holder.page() + 1);
+            return;
+        }
+        int from = (holder.page() - 1) * EVENT_SLOTS.length;
+        for (int i = 0; i < EVENT_SLOTS.length && from + i < events.size(); i++) {
             if (EVENT_SLOTS[i] == slot) {
-                openEvent(player, events.get(i).type());
+                openEvent(player, events.get(from + i).type());
+                return;
+            }
+        }
+    }
+
+    private void handleEventPickerClick(Player player, Holder holder, int slot) {
+        List<EventDefinition> events = sortedEvents();
+        int pages = GuiStyle.pageCount(events.size(), EVENT_SLOTS.length);
+        if (slot == 45 && holder.page() > 1) {
+            openEventPicker(player, holder.sort(), holder.eventType(), holder.page() - 1);
+            return;
+        }
+        if (slot == 53 && holder.page() < pages) {
+            openEventPicker(player, holder.sort(), holder.eventType(), holder.page() + 1);
+            return;
+        }
+        if (slot == 48) {
+            openLeaderboard(player, holder.sort(), holder.eventType(), 1);
+            return;
+        }
+        if (slot == 50) {
+            player.closeInventory();
+            return;
+        }
+        int from = (holder.page() - 1) * EVENT_SLOTS.length;
+        for (int i = 0; i < EVENT_SLOTS.length && from + i < events.size(); i++) {
+            if (EVENT_SLOTS[i] == slot) {
+                LeaderboardSort sort = holder.sort().usesEvent() ? holder.sort() : LeaderboardSort.EVENT_WINS;
+                openLeaderboard(player, sort, events.get(from + i).type(), 1);
                 return;
             }
         }
@@ -180,15 +279,20 @@ public final class EventStatsGuiService implements Listener {
         } else if (slot == 7) {
             openLeaderboard(player, LeaderboardSort.EVENT_RATIO, eventTypeOrFirst(holder.eventType()), 1);
         } else if (slot == 13) {
-            openLeaderboard(player, holder.sort(), nextEventType(eventTypeOrFirst(holder.eventType())), 1);
+            openEventPicker(player, holder.sort(), eventTypeOrFirst(holder.eventType()), 1);
         } else if (slot == 45) {
-            openLeaderboard(player, holder.sort(), holder.eventType(), Math.max(1, holder.page() - 1));
+            if (holder.page() > 1) {
+                openLeaderboard(player, holder.sort(), holder.eventType(), holder.page() - 1);
+            }
         } else if (slot == 48) {
             openMain(player);
         } else if (slot == 49) {
             player.closeInventory();
         } else if (slot == 53) {
-            openLeaderboard(player, holder.sort(), holder.eventType(), holder.page() + 1);
+            int pages = GuiStyle.pageCount(leaderboard(holder.sort(), holder.eventType()).size(), LEADERBOARD_SLOTS.length);
+            if (holder.page() < pages) {
+                openLeaderboard(player, holder.sort(), holder.eventType(), holder.page() + 1);
+            }
         }
     }
 
@@ -265,12 +369,12 @@ public final class EventStatsGuiService implements Listener {
 
     private ItemStack eventFilterButton(EventType type) {
         return button(Material.COMPASS, ChatColor.AQUA + "Event: " + displayName(type),
-                List.of(ChatColor.GRAY + "Click to cycle event leaderboards."));
+                List.of(ChatColor.GRAY + "Click to pick an event."));
     }
 
     private ItemStack leaderboardItem(int rank, LeaderboardRow row, LeaderboardSort sort, EventType type) {
         OfflinePlayer offline = Bukkit.getOfflinePlayer(row.uuid());
-        String name = offline.getName() == null ? row.uuid().toString().substring(0, 8) : offline.getName();
+        String name = offline.getName() == null ? plugin.messages().get("stats-gui-unknown-player") : offline.getName();
         ItemStack item = skinCache.createHead(row.uuid(), ChatColor.AQUA + "#" + rank + " " + name);
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
@@ -315,21 +419,6 @@ public final class EventStatsGuiService implements Listener {
         }
     }
 
-    private EventType nextEventType(EventType current) {
-        List<EventDefinition> events = plugin.eventRegistry().all().stream()
-                .sorted(Comparator.comparing(EventDefinition::displayName))
-                .toList();
-        if (events.isEmpty()) {
-            return null;
-        }
-        for (int i = 0; i < events.size(); i++) {
-            if (events.get(i).type() == current) {
-                return events.get((i + 1) % events.size()).type();
-            }
-        }
-        return events.get(0).type();
-    }
-
     private EventType eventTypeOrFirst(EventType type) {
         if (type != null) {
             return type;
@@ -352,6 +441,7 @@ public final class EventStatsGuiService implements Listener {
     private enum View {
         MAIN,
         EVENT,
+        EVENT_PICKER,
         LEADERBOARD
     }
 
