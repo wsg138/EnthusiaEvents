@@ -57,6 +57,11 @@ final class AdminCommandSupport {
         return null;
     }
 
+    static void sendUsage(EnthusiaEventsPlugin plugin, CommandSender sender, String usage, String topic) {
+        plugin.messages().send(sender, "admin-usage", Map.of("usage", usage));
+        plugin.messages().send(sender, "admin-usage-help", Map.of("topic", topic));
+    }
+
     static EventType parseEvent(EnthusiaEventsPlugin plugin, CommandSender sender, String raw) {
         try {
             return EventType.parse(raw);

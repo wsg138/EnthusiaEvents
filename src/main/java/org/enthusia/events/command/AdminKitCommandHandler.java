@@ -22,7 +22,7 @@ final class AdminKitCommandHandler {
 
     boolean handle(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage("/ee kit <save|list|select|override>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee kit <save|list|select|override>", "kits");
             return true;
         }
         return switch (args[1].toLowerCase(Locale.ROOT)) {
@@ -30,7 +30,10 @@ final class AdminKitCommandHandler {
             case "list" -> list(sender);
             case "select" -> select(sender, args);
             case "override" -> override(sender, args);
-            default -> false;
+            default -> {
+                AdminCommandSupport.sendUsage(plugin, sender, "/ee kit <save|list|select|override>", "kits");
+                yield true;
+            }
         };
     }
 
@@ -40,14 +43,14 @@ final class AdminKitCommandHandler {
             return true;
         }
         if (args.length < 3) {
-            sender.sendMessage("/ee kit save <name>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee kit save <name>", "kits");
             return true;
         }
         if (kitService.saveKit(player, args[2])) {
             plugin.messages().send(sender, "kit-saved", Map.of("kit", args[2]));
         } else {
             plugin.messages().send(sender, "setup-failed", Map.of(
-                    "reason", "kit name can only contain letters, numbers, underscore, or dash"
+                    "reason", "Kit name can only contain letters, numbers, underscore, or dash."
             ));
         }
         return true;
@@ -67,7 +70,7 @@ final class AdminKitCommandHandler {
             return true;
         }
         if (args.length < 3) {
-            sender.sendMessage("/ee kit select <name>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee kit select <name>", "kits");
             return true;
         }
         if (kitService.selectKit(player, args[2])) {
@@ -80,7 +83,7 @@ final class AdminKitCommandHandler {
 
     private boolean override(CommandSender sender, String[] args) {
         if (args.length < 4) {
-            sender.sendMessage("/ee kit override <player> <kit>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee kit override <player> <kit>", "kits");
             return true;
         }
         Player target = Bukkit.getPlayerExact(args[2]);
