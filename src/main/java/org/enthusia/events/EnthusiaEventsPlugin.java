@@ -204,6 +204,7 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         Bukkit.getPluginManager().registerEvents(arenaResetService, this);
         Bukkit.getPluginManager().registerEvents(boatRaceService, this);
         Bukkit.getPluginManager().registerEvents(chatEventService, this);
+        Bukkit.getPluginManager().registerEvents(new org.enthusia.events.integration.EconomyBindingListener(this), this);
         Bukkit.getPluginManager().registerEvents(statsGuiService, this);
         Bukkit.getScheduler().runTaskTimer(this, setupWizard::tickVisuals, 13L, 13L);
         Bukkit.getScheduler().runTaskTimer(this, bedWarsPolishListener::tickWinCondition, 1L, 1L);
@@ -276,6 +277,31 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
             getLogger().warning("Trophy room is set but podium location(s) are empty: "
                     + String.join(", ", missing)
                     + ". Winners' heads will not appear on the podium until locations.podium.* are set.");
+        }
+    }
+
+    /** The Vault economy, re-resolved on demand: the provider may only register after this plugin enables. */
+    public Economy economy() {
+        if (economy == null) {
+            economy = resolveEconomy();
+        }
+        return economy;
+    }
+
+    /** Pushes a newly resolved economy into the services built before the provider registered. */
+    public void refreshEconomy() {
+        Economy resolved = economy();
+        if (resolved == null) {
+            return;
+        }
+        if (eventManager != null) {
+            eventManager.bindEconomy(resolved);
+        }
+        if (outcomeService != null) {
+            outcomeService.bindEconomy(resolved);
+        }
+        if (chatEventService != null) {
+            chatEventService.bindEconomy(resolved);
         }
     }
 

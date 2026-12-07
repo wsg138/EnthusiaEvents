@@ -27,7 +27,14 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class ChatEventService implements Listener {
 
     private final EnthusiaEventsPlugin plugin;
-    private final Economy economy;
+    private volatile Economy economy;
+
+    /** Late binding for a Vault provider that registered after construction. */
+    public void bindEconomy(Economy economy) {
+        if (economy != null) {
+            this.economy = economy;
+        }
+    }
     private final File file;
     private final List<TriviaQuestion> triviaQuestions = new ArrayList<>();
     private BukkitTask task;
@@ -202,8 +209,10 @@ public final class ChatEventService implements Listener {
 
     private void rewardWinner(Player player, ChatPrompt prompt) {
         double reward = plugin.getConfig().getDouble("chat-events.reward", 50.0D);
-        if (economy != null && reward > 0.0D) {
-            economy.depositPlayer(player, reward);
+        if (economy != null && reward > 0.0D
+                && !org.enthusia.events.util.EconomyDeposits.deposit(economy, player, reward)) {
+            plugin.getLogger().warning("Chat event reward of " + MoneyFormat.format(reward)
+                    + " for " + player.getName() + " could not be deposited.");
         }
         Bukkit.broadcastMessage(plugin.messages().format("chat-event-winner", Map.of(
                 "player", player.getName(),

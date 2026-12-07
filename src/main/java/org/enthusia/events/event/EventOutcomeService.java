@@ -57,7 +57,14 @@ public final class EventOutcomeService {
     private final EnthusiaEventsPlugin plugin;
     private final EventManager eventManager;
     private final EventStatsService statsService;
-    private final Economy economy;
+    private volatile Economy economy;
+
+    /** Late binding for a Vault provider that registered after construction. */
+    public void bindEconomy(Economy economy) {
+        if (economy != null) {
+            this.economy = economy;
+        }
+    }
     private final EventConfigService eventConfigService;
     private final Set<UUID> prestartRoster = new LinkedHashSet<>();
     private final Set<UUID> activeRoster = new LinkedHashSet<>();
@@ -245,9 +252,14 @@ public final class EventOutcomeService {
 
         for (int index = 1; index < completedRankings.size(); index++) {
             OfflinePlayer winner = Bukkit.getOfflinePlayer(completedRankings.get(index));
-            economy.depositPlayer(winner, pendingReward);
+            boolean paid = org.enthusia.events.util.EconomyDeposits.deposit(economy, winner, pendingReward);
+            if (!paid) {
+                plugin.getLogger().warning("Event reward of "
+                        + org.enthusia.events.util.MoneyFormat.format(pendingReward)
+                        + " for " + winner.getName() + " could not be deposited.");
+            }
             Player online = winner.getPlayer();
-            if (online != null) {
+            if (online != null && paid) {
                 plugin.messages().send(online, "event-winner-paid",
                         Map.of("amount", org.enthusia.events.util.MoneyFormat.format(pendingReward)));
             }

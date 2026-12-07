@@ -47,6 +47,11 @@ class PaidStartRefundTest {
         Messages messages = mock(Messages.class);
         when(plugin.messages()).thenReturn(messages);
         Economy economy = mock(Economy.class);
+        when(economy.hasAccount(any(OfflinePlayer.class))).thenReturn(true);
+        when(economy.depositPlayer(any(OfflinePlayer.class), anyDouble()))
+                .thenReturn(new net.milkbowl.vault.economy.EconomyResponse(
+                        COST, COST, net.milkbowl.vault.economy.EconomyResponse.ResponseType.SUCCESS, ""));
+        when(plugin.getLogger()).thenReturn(java.util.logging.Logger.getLogger("PaidStartRefundTest"));
         EventConfigService eventConfigService = mock(EventConfigService.class);
         when(eventConfigService.minPlayers(any(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(2);
         EventManager manager = new EventManager(plugin, null, mock(PlayerSnapshotService.class), null,

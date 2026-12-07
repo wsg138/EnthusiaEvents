@@ -91,7 +91,8 @@ public final class EventToolsCommands {
         plugin.messages().send(sender, "tools-preflight-header", java.util.Map.of(
                 "event", type.name(),
                 "map", map.id(),
-                "state", ArenaPreflight.ready(findings) && !manager.isArenaResetting() ? "READY" : "BLOCKED"
+                "state", manager.isArenaResetting() || ArenaPreflight.blocked(findings) ? "BLOCKED"
+                        : ArenaPreflight.ready(findings) ? "READY" : "UNVERIFIED (some chunks unloaded)"
         ));
         if (manager.isArenaResetting()) plugin.messages().send(sender, "tools-preflight-reset-outstanding");
         findings.stream().limit(FINDING_LIMIT).map(org.enthusia.events.domain.PreflightFinding::text).forEach(sender::sendMessage);

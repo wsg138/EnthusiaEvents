@@ -85,7 +85,14 @@ public final class EventManager {
     private final EventRegistry registry;
     private final PlayerSnapshotService snapshotService;
     private final EventStatsService statsService;
-    private final Economy economy;
+    private volatile Economy economy;
+
+    /** Late binding for a Vault provider that registered after construction. */
+    public void bindEconomy(Economy economy) {
+        if (economy != null) {
+            this.economy = economy;
+        }
+    }
     private final MapSetupService mapSetupService;
     private final EventConfigService eventConfigService;
     private final EventKitService kitService;
@@ -113,6 +120,7 @@ public final class EventManager {
     private int voteRemaining;
     private long activeEndsAtMillis;
     private boolean readyCountdownApplied;
+    private int preflightReleaseWaits;
     private Runnable voteCloseHandler = () -> {
     };
     private Consumer<Player> kitVotingItemsHandler = player -> {
@@ -313,9 +321,13 @@ public final class EventManager {
         }
         target.markPaidStartRefunded();
         OfflinePlayer starter = Bukkit.getOfflinePlayer(target.paidStarterId());
-        economy.depositPlayer(starter, target.paidStartAmount());
+        boolean refunded = org.enthusia.events.util.EconomyDeposits.deposit(economy, starter, target.paidStartAmount());
+        if (!refunded) {
+            plugin.getLogger().warning("Start fee refund of " + MoneyFormat.format(target.paidStartAmount())
+                    + " for " + starter.getName() + " could not be deposited.");
+        }
         Player online = starter.getPlayer();
-        if (online != null) {
+        if (online != null && refunded) {
             plugin.messages().send(online, "event-start-refunded", Map.of(
                     "amount", MoneyFormat.format(target.paidStartAmount())
             ));
@@ -1073,6 +1085,7 @@ public final class EventManager {
     }
 
     private EventSession newSession(EventDefinition definition, EventPhase phase) {
+        preflightReleaseWaits = 0;
         kitVoteItemsGiven.clear();
         kitVoteItemsPhase = null;
         EventSession created = new EventSession(definition, phase);
@@ -1547,6 +1560,99 @@ public final class EventManager {
         )));
     }
 
+    /**
+     * Chunks a preflight inspection needs, grouped by world: every map point
+     * (spawns, named points, chests, spectator) plus the region corners, and
+     * the neighbouring chunk wherever a point sits on a chunk border (a bed
+     * partner or the head/feet space can live there).
+     */
+    private Map<org.bukkit.World, java.util.Set<Long>> preflightChunkKeys(EventMap map) {
+        Map<org.bukkit.World, java.util.Set<Long>> byWorld = new java.util.HashMap<>();
+        java.util.List<org.bukkit.Location> points = new java.util.ArrayList<>();
+        points.addAll(map.spawns().values());
+        points.addAll(map.points().values());
+        map.chests().values().forEach(points::addAll);
+        if (map.spectatorSpawn() != null) points.add(map.spectatorSpawn());
+        if (map.region() != null && map.region().worldName() != null) {
+            var regionWorld = plugin.getServer().getWorld(map.region().worldName());
+            if (regionWorld != null) {
+                points.add(new org.bukkit.Location(regionWorld, map.region().minX(), map.region().minY(), map.region().minZ()));
+                points.add(new org.bukkit.Location(regionWorld, map.region().maxX(), map.region().maxY(), map.region().maxZ()));
+            }
+        }
+        for (org.bukkit.Location point : points) {
+            if (point == null || point.getWorld() == null) continue;
+            var keys = byWorld.computeIfAbsent(point.getWorld(), world -> new java.util.LinkedHashSet<>());
+            int cx = point.getBlockX() >> 4, cz = point.getBlockZ() >> 4;
+            keys.add(ChunkPreloader.chunkKey(cx, cz));
+            int nx = (point.getBlockX() & 15) == 0 ? cx - 1 : (point.getBlockX() & 15) == 15 ? cx + 1 : cx;
+            int nz = (point.getBlockZ() & 15) == 0 ? cz - 1 : (point.getBlockZ() & 15) == 15 ? cz + 1 : cz;
+            if (nx != cx) keys.add(ChunkPreloader.chunkKey(nx, cz));
+            if (nz != cz) keys.add(ChunkPreloader.chunkKey(cx, nz));
+            if (nx != cx && nz != cz) keys.add(ChunkPreloader.chunkKey(nx, nz));
+        }
+        return byWorld;
+    }
+
+    private boolean preflightChunksLoaded(EventMap map) {
+        for (var entry : preflightChunkKeys(map).entrySet()) {
+            for (long key : entry.getValue()) {
+                if (!entry.getKey().isChunkLoaded(ChunkPreloader.chunkX(key), ChunkPreloader.chunkZ(key))) return false;
+            }
+        }
+        return true;
+    }
+
+    /** Loads the preflight chunks through the async preloader (never a synchronous main-thread load, defect D1). */
+    private void preloadPreflightChunks(EventMap map, Runnable whenLoaded) {
+        var groups = new java.util.ArrayList<>(preflightChunkKeys(map).entrySet());
+        preloadPreflightChunks(groups, 0, whenLoaded);
+    }
+
+    private void preloadPreflightChunks(java.util.List<Map.Entry<org.bukkit.World, java.util.Set<Long>>> groups, int index, Runnable whenLoaded) {
+        if (index >= groups.size()) {
+            whenLoaded.run();
+            return;
+        }
+        var entry = groups.get(index);
+        ChunkPreloader.runWhenLoaded(plugin, entry.getKey(), entry.getValue(), "arena preflight",
+                () -> preloadPreflightChunks(groups, index + 1, whenLoaded));
+    }
+
+    private boolean preflightFindingsReady(EventMap map) {
+        return plugin.arenaPreflight() != null
+                && org.enthusia.events.infrastructure.ArenaPreflight.ready(plugin.arenaPreflight().inspect(map));
+    }
+
+    /**
+     * Defers activation until the preflight chunks are loaded, mirroring the
+     * arena-recovery deferral below: the session waits in PRESTART and
+     * activation re-enters once the terrain is readable. A safety task bounds
+     * the wait if a chunk load ever fails silently.
+     */
+    private void deferActivationForPreflightChunks(EventMap map) {
+        cancelTask(); cancelPreStartTask();
+        session.phase(EventPhase.PRESTART);
+        EventSession preparing = session;
+        preloadPreflightChunks(map, () -> {
+            synchronized (this) {
+                if (session == preparing && preparing.phase() == EventPhase.PRESTART) beginActivePhase();
+            }
+        });
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            synchronized (this) {
+                if (session == preparing && preparing.phase() == EventPhase.PRESTART) {
+                    if (preflightChunksLoaded(map)) {
+                        beginActivePhase();
+                    } else {
+                        messageEventPlayers("Arena preflight blocked activation. Staff: /ee preflight " + preparing.definition().type() + " <map>");
+                        stop("Arena preflight chunks unavailable");
+                    }
+                }
+            }
+        }, 600L);
+    }
+
     private boolean beginActivePhase() {
         if (session == null) {
             return false;
@@ -1558,9 +1664,18 @@ public final class EventManager {
         if (plugin.arenaPreflight() != null && (plugin.getConfig().getBoolean("preflight.enforce-start", false)
                 || session.definition().type() == EventType.SPEEDBUILDERS
                 || plugin.arenaRecovery().enabled(session.definition().type()))) {
-            var findings = session.selectedMap() == null ? List.<org.enthusia.events.domain.PreflightFinding>of()
-                    : plugin.arenaPreflight().inspect(session.selectedMap());
-            if (session.selectedMap() == null || !org.enthusia.events.infrastructure.ArenaPreflight.ready(findings)) {
+            if (session.selectedMap() == null) {
+                messageEventPlayers("Arena preflight blocked activation. Staff: /ee preflight " + session.definition().type() + " <map>");
+                stop("Arena preflight failed"); return false;
+            }
+            if (!preflightChunksLoaded(session.selectedMap())) {
+                // The inspector only reports on loaded chunks; without this
+                // deferral every arena on a quiet server fails enforcement
+                // with "chunk unloaded" unknowns.
+                deferActivationForPreflightChunks(session.selectedMap());
+                return true;
+            }
+            if (!preflightFindingsReady(session.selectedMap())) {
                 messageEventPlayers("Arena preflight blocked activation. Staff: /ee preflight " + session.definition().type() + " <map>");
                 stop("Arena preflight failed"); return false;
             }
@@ -1710,7 +1825,17 @@ public final class EventManager {
         }
         boolean enforce = plugin.getConfig().getBoolean("preflight.enforce-start", false) || session.definition().type() == EventType.SPEEDBUILDERS
                 || (plugin.arenaRecovery() != null && plugin.arenaRecovery().enabled(session.definition().type()));
-        if (enforce && (session.selectedMap() == null || !org.enthusia.events.infrastructure.ArenaPreflight.ready(plugin.arenaPreflight().inspect(session.selectedMap())))) {
+        if (enforce && session.selectedMap() == null) {
+            messageEventPlayers("Arena changed or checks became unavailable during preparation; activation cancelled.");
+            stop("Final arena preflight failed"); return;
+        }
+        if (enforce && !preflightChunksLoaded(session.selectedMap())) {
+            // Players are already at the spawns, so this is a brief wait for
+            // the async preload; the prestart timer calls back every second.
+            preloadPreflightChunks(session.selectedMap(), () -> { });
+            if (preflightReleaseWaits++ < 20) return;
+        }
+        if (enforce && !preflightFindingsReady(session.selectedMap())) {
             messageEventPlayers("Arena changed or checks became unavailable during preparation; activation cancelled.");
             stop("Final arena preflight failed"); return;
         }
@@ -2320,9 +2445,13 @@ public final class EventManager {
                 : List.of(finished.finalRankings().getFirst());
         for (UUID winner : winners) {
             OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayer(winner);
-            economy.depositPlayer(offlinePlayer, reward);
+            boolean paid = org.enthusia.events.util.EconomyDeposits.deposit(economy, offlinePlayer, reward);
+            if (!paid) {
+                plugin.getLogger().warning("Event reward of " + MoneyFormat.format(reward)
+                        + " for " + offlinePlayer.getName() + " could not be deposited.");
+            }
             Player online = offlinePlayer.getPlayer();
-            if (online != null) {
+            if (online != null && paid) {
                 plugin.messages().send(online, "event-winner-paid", Map.of("amount", MoneyFormat.format(reward)));
             }
         }
