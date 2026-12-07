@@ -12,6 +12,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.scheduler.BukkitTask;
 import org.enthusia.events.EnthusiaEventsPlugin;
+import org.enthusia.events.util.MoneyFormat;
 
 import java.io.File;
 import java.io.IOException;
@@ -19,6 +20,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 @SuppressWarnings("PMD.NullAssignment")
@@ -119,14 +121,29 @@ public final class ChatEventService implements Listener {
         if (activePrompt == null) {
             return;
         }
-        Bukkit.broadcastMessage(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW + activePrompt.question());
+        ChatPrompt prompt = activePrompt;
+        double reward = plugin.getConfig().getDouble("chat-events.reward", 50.0D);
+        Bukkit.broadcastMessage(plugin.messages().format("chat-event-question", Map.of(
+                "question", prompt.question(),
+                "reward", MoneyFormat.format(reward))));
+        long windowSeconds = Math.max(1L, plugin.getConfig().getLong("chat-events.answer-window-seconds", 45L));
+        long halfwaySeconds = halfwayDelaySeconds(windowSeconds);
+        if (halfwaySeconds > 0L) {
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                if (activePrompt == prompt) {
+                    Bukkit.broadcastMessage(plugin.messages().format("chat-event-halfway", Map.of(
+                            "seconds", String.valueOf(secondsRemainingAtHalfway(windowSeconds)),
+                            "reward", MoneyFormat.format(reward))));
+                }
+            }, halfwaySeconds * 20L);
+        }
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (activePrompt != null) {
-                Bukkit.broadcastMessage(ChatColor.GOLD + "[Events] " + ChatColor.GRAY
-                        + "Chat event expired. Answer: " + ChatColor.WHITE + activePrompt.answer());
+            if (activePrompt == prompt) {
+                Bukkit.broadcastMessage(plugin.messages().format("chat-event-expired", Map.of(
+                        "answer", prompt.answer())));
                 activePrompt = null;
             }
-        }, plugin.getConfig().getLong("chat-events.answer-window-seconds", 45L) * 20L);
+        }, windowSeconds * 20L);
     }
 
     private ChatPrompt triviaPrompt() {
@@ -167,8 +184,10 @@ public final class ChatEventService implements Listener {
         if (economy != null && reward > 0.0D) {
             economy.depositPlayer(player, reward);
         }
-        Bukkit.broadcastMessage(ChatColor.GOLD + "[Events] " + ChatColor.GREEN + player.getName()
-                + " won the chat event. Answer: " + ChatColor.WHITE + prompt.answer());
+        Bukkit.broadcastMessage(plugin.messages().format("chat-event-winner", Map.of(
+                "player", player.getName(),
+                "amount", MoneyFormat.format(reward),
+                "answer", prompt.answer())));
     }
 
     private void writeDefaults() {
@@ -185,6 +204,16 @@ public final class ChatEventService implements Listener {
         } catch (IOException e) {
             plugin.getLogger().warning("Failed to create chat-events/chat-events.yml: " + e.getMessage());
         }
+    }
+
+    /** Seconds after the prompt starts when the halfway warning fires. */
+    static long halfwayDelaySeconds(long windowSeconds) {
+        return windowSeconds / 2L;
+    }
+
+    /** Seconds left in the answer window when the halfway warning fires. */
+    static long secondsRemainingAtHalfway(long windowSeconds) {
+        return windowSeconds - halfwayDelaySeconds(windowSeconds);
     }
 
     private String normalize(String value) {
