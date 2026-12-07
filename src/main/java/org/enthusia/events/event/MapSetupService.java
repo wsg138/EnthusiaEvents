@@ -4,6 +4,8 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.data.type.Bed;
 import org.enthusia.events.EnthusiaEventsPlugin;
 import org.enthusia.events.util.LocationCodec;
 
@@ -14,10 +16,12 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @SuppressWarnings({"PMD.UseConcurrentHashMap", "PMD.UnusedPrivateMethod"})
@@ -453,6 +457,7 @@ public final class MapSetupService {
         if (events == null) {
             return;
         }
+        int migratedBeds = 0;
         for (String eventKey : events.getKeys(false)) {
             EventType type = EventType.parse(eventKey);
             ConfigurationSection eventSection = events.getConfigurationSection(eventKey);
@@ -485,12 +490,18 @@ public final class MapSetupService {
                 loadCheckpointBlocks(mapSection.getConfigurationSection("checkpoint-blocks"), map);
                 loadLocations(mapSection.getConfigurationSection("points"), map.points());
                 loadStrings(mapSection.getConfigurationSection("point-block-data"), map.pointBlockData());
+                migratedBeds += migrateLegacyBedPoints(map);
                 removeLegacyBedPoints(map);
                 loadAreas(mapSection.getConfigurationSection("areas"), map);
                 loadChestLocations(mapSection.getConfigurationSection("chests"), map);
                 loadGeneratorLocations(mapSection.getConfigurationSection("generators"), map);
                 eventMaps.put(mapId.toLowerCase(Locale.ROOT), map);
             }
+        }
+        if (migratedBeds > 0) {
+            plugin.getLogger().info("Migrated " + migratedBeds + " legacy BedWars bed marker(s) to placed-bed data."
+                    + " Saving maps/maps.yml so the migration does not run again.");
+            save();
         }
     }
 
@@ -513,6 +524,78 @@ public final class MapSetupService {
                 target.put(key.toLowerCase(Locale.ROOT), value);
             }
         }
+    }
+
+    /**
+     * Legacy BedWars maps store bed points as bare markers with no block data, while the current
+     * model rebuilds each bed from its stored {@code pointBlockData} before a match. When exactly
+     * one placed bed is found at or immediately below/around a legacy marker, the marker is
+     * converted in place to that bed's foot block and serialized data. Markers with no bed or
+     * several candidate beds nearby are left for {@link #removeLegacyBedPoints(EventMap)} to clear.
+     *
+     * @return how many bed points were migrated
+     */
+    private int migrateLegacyBedPoints(EventMap map) {
+        if (map.eventType() != EventType.BEDWARS) {
+            return 0;
+        }
+        List<String> legacyKeys = map.points().keySet().stream()
+                .filter(key -> key.toLowerCase(Locale.ROOT).startsWith("bed-"))
+                .filter(key -> !map.pointBlockData().containsKey(key.toLowerCase(Locale.ROOT)))
+                .toList();
+        int migrated = 0;
+        for (String key : legacyKeys) {
+            if (migrateLegacyBedPoint(map, key)) {
+                migrated++;
+            }
+        }
+        return migrated;
+    }
+
+    private boolean migrateLegacyBedPoint(EventMap map, String key) {
+        Location marker = map.points().get(key);
+        if (marker == null || marker.getWorld() == null) {
+            return false;
+        }
+        World world = marker.getWorld();
+        Set<String> footprints = new HashSet<>();
+        Block uniqueFoot = null;
+        Bed uniqueFootData = null;
+        for (int dy = 0; dy >= -2; dy--) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    Block block = world.getBlockAt(
+                            marker.getBlockX() + dx, marker.getBlockY() + dy, marker.getBlockZ() + dz);
+                    if (!(block.getBlockData() instanceof Bed bed)) {
+                        continue;
+                    }
+                    Block footBlock = bed.getPart() == Bed.Part.FOOT
+                            ? block
+                            : block.getRelative(bed.getFacing().getOppositeFace());
+                    if (!(footBlock.getBlockData() instanceof Bed footData)) {
+                        continue;
+                    }
+                    String footprint = footBlock.getX() + "," + footBlock.getY() + "," + footBlock.getZ();
+                    if (footprints.add(footprint)) {
+                        uniqueFoot = footBlock;
+                        uniqueFootData = footData;
+                    }
+                }
+            }
+        }
+        if (footprints.size() != 1 || uniqueFoot == null || uniqueFootData == null) {
+            return false;
+        }
+        Location stored = uniqueFoot.getLocation().clone();
+        stored.setYaw(marker.getYaw());
+        stored.setPitch(marker.getPitch());
+        map.points().put(key, stored);
+        map.pointBlockData().put(key.toLowerCase(Locale.ROOT), uniqueFootData.getAsString());
+        plugin.getLogger().info("Migrated legacy BedWars bed marker " + key + " on map " + map.id()
+                + " to the placed bed at " + uniqueFoot.getX() + "," + uniqueFoot.getY() + "," + uniqueFoot.getZ()
+                + " (" + uniqueFoot.getType().name().toLowerCase(Locale.ROOT)
+                + ", facing " + uniqueFootData.getFacing().name().toLowerCase(Locale.ROOT) + ").");
+        return true;
     }
 
     private void removeLegacyBedPoints(EventMap map) {
