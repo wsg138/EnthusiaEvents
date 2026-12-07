@@ -28,7 +28,7 @@ final class AdminMapTransferCommandHandler {
 
     boolean export(CommandSender sender, String[] args) {
         if (args.length < 3) {
-            sender.sendMessage("/ee map export <EVENT> [mapId] [worldName]");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee map export <EVENT> [mapId] [worldName]", "maps");
             return true;
         }
         EventType type = AdminCommandSupport.parseEvent(plugin, sender, args[2]);
@@ -59,7 +59,7 @@ final class AdminMapTransferCommandHandler {
 
     boolean retarget(CommandSender sender, String[] args) {
         if (args.length < 5) {
-            sender.sendMessage("/ee map retarget <EVENT> <mapId> <worldName>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee map retarget <EVENT> <mapId> <worldName>", "maps");
             return true;
         }
         Optional<EventMap> map = findMap(sender, args[2], args[3]);
@@ -71,7 +71,7 @@ final class AdminMapTransferCommandHandler {
             world = Bukkit.createWorld(new WorldCreator(args[4]));
         }
         if (world == null) {
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "world could not be loaded"));
+            plugin.messages().send(sender, "setup-failed", Map.of("reason", "World could not be loaded."));
             return true;
         }
         mapSetupService.retargetWorld(map.get(), world);
@@ -83,7 +83,7 @@ final class AdminMapTransferCommandHandler {
 
     boolean transfer(CommandSender sender, String[] args) {
         if (args.length < 4) {
-            sender.sendMessage("/ee map transfer <EVENT> <mapId> [worldName] [confirm]");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee map transfer <EVENT> <mapId> [worldName] [confirm]", "maps");
             return true;
         }
         Optional<EventMap> map = findMap(sender, args[2], args[3]);
@@ -149,7 +149,7 @@ final class AdminMapTransferCommandHandler {
     }
 
     private boolean mapNotFound(CommandSender sender) {
-        plugin.messages().send(sender, "setup-failed", Map.of("reason", "map not found"));
+        plugin.messages().send(sender, "setup-failed", Map.of("reason", "Map not found."));
         return true;
     }
 

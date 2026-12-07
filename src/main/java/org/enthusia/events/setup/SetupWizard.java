@@ -121,13 +121,13 @@ public final class SetupWizard {
         if (session != null) {
             Optional<EventMap> map = mapSetupService.find(session.eventType(), session.mapId());
             if (map.isEmpty()) {
-                plugin.messages().send(player, "setup-validation-failed", Map.of("reason", "map not found"));
+                sendValidationErrors(player, List.of("Map not found."));
                 return false;
             }
             saveDefaultPendingArea(player, map.get());
             List<String> errors = mapSetupService.validate(map.get());
             if (!errors.isEmpty()) {
-                plugin.messages().send(player, "setup-validation-failed", Map.of("reason", String.join(", ", errors)));
+                sendValidationErrors(player, errors);
                 return false;
             }
         }
@@ -140,6 +140,21 @@ public final class SetupWizard {
         revertVisualsOnlyLocations(visualOnlyMarkers.remove(player.getUniqueId()));
         restoreInventory(player);
         return hadSession;
+    }
+
+    private void sendValidationErrors(Player player, List<String> errors) {
+        plugin.messages().send(player, "setup-validation-header");
+        for (String error : errors) {
+            plugin.messages().send(player, "setup-validation-line", Map.of("item", validationItem(error)));
+        }
+    }
+
+    static String validationItem(String error) {
+        String trimmed = error == null ? "" : error.trim();
+        if (trimmed.isEmpty()) {
+            return trimmed;
+        }
+        return Character.toUpperCase(trimmed.charAt(0)) + trimmed.substring(1);
     }
 
     public Optional<SetupSession> session(Player player) {
@@ -201,7 +216,7 @@ public final class SetupWizard {
 
         Optional<EventMap> mapOptional = mapSetupService.find(session.eventType(), session.mapId());
         if (mapOptional.isEmpty()) {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "map not found"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "Map not found."));
             return;
         }
         applySelection(player, mapOptional.get(), clickedBlock, selection);
@@ -241,7 +256,7 @@ public final class SetupWizard {
         }
         Optional<EventMap> mapOptional = mapSetupService.find(session.eventType(), session.mapId());
         if (mapOptional.isEmpty()) {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "map not found"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "Map not found."));
             return;
         }
         EventMap map = mapOptional.get();
@@ -330,7 +345,7 @@ public final class SetupWizard {
         if (checkpointId == null) {
             event.setCancelled(true);
             plugin.messages().send(player, "setup-failed", Map.of(
-                    "reason", "use Start Next Checkpoint before placing checkpoint blocks"
+                    "reason", "Use Start Next Checkpoint before placing checkpoint blocks."
             ));
             return;
         }
@@ -432,7 +447,7 @@ public final class SetupWizard {
                         : checkpointSpawnId(map, selection.value());
                 if (id == null) {
                     plugin.messages().send(player, "setup-failed", Map.of(
-                            "reason", "use Start Next Checkpoint before setting its respawn point"
+                            "reason", "Use Start Next Checkpoint before setting its respawn point."
                     ));
                     return;
                 }
@@ -509,7 +524,7 @@ public final class SetupWizard {
         Location pos1 = areaPos1Selections.get(player.getUniqueId());
         Location pos2 = areaPos2Selections.get(player.getUniqueId());
         if (pos1 == null || pos2 == null) {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "set special area pos1 and pos2 first"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "Set special area pos1 and pos2 first."));
             return false;
         }
         CuboidRegion previous = map.areas().get(key);
@@ -865,7 +880,7 @@ public final class SetupWizard {
     private void saveBedPoint(Player player, EventMap map, Block clickedBlock, String key) {
         if (!(clickedBlock.getBlockData() instanceof Bed clickedBed)) {
             plugin.messages().send(player, "setup-failed", Map.of(
-                    "reason", "click an actual placed bed; its material and direction will be saved"
+                    "reason", "Click an actual placed bed; its material and direction will be saved."
             ));
             return;
         }
@@ -873,7 +888,7 @@ public final class SetupWizard {
                 ? clickedBlock
                 : clickedBlock.getRelative(clickedBed.getFacing().getOppositeFace());
         if (!(footBlock.getBlockData() instanceof Bed footBed)) {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "the bed foot block could not be found"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "The bed foot block could not be found."));
             return;
         }
         String normalizedKey = key.toLowerCase(Locale.ROOT);

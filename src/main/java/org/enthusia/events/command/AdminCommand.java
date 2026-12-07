@@ -87,14 +87,14 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
 
     private void sendFallback(CommandSender sender, String[] args) {
         switch (args[0].toLowerCase(Locale.ROOT)) {
-            case "map" -> plugin.messages().send(sender, "tools-usage",
-                    Map.of("usage", "/ee map <create|list|status|clear|export|teleport> ... - see /ee help maps"));
-            case "kit" -> plugin.messages().send(sender, "tools-usage",
-                    Map.of("usage", "/ee kit <save|list|select|override> - see /ee help kits"));
-            case "restore" -> plugin.messages().send(sender, "tools-usage",
-                    Map.of("usage", "/ee restore <player>"));
-            case "remove" -> plugin.messages().send(sender, "tools-usage",
-                    Map.of("usage", "/ee remove <player>"));
+            case "map" -> AdminCommandSupport.sendUsage(plugin, sender,
+                    "/ee map <create|list|status|clear|export|teleport|help> ...", "maps");
+            case "kit" -> AdminCommandSupport.sendUsage(plugin, sender,
+                    "/ee kit <save|list|select|override>", "kits");
+            case "restore" -> AdminCommandSupport.sendUsage(plugin, sender,
+                    "/ee restore <player>", "recovery");
+            case "remove" -> AdminCommandSupport.sendUsage(plugin, sender,
+                    "/ee remove <player>", "recovery");
             default -> plugin.messages().send(sender, "admin-unknown-command",
                     Map.of("command", args[0]));
         }

@@ -37,6 +37,7 @@ final class AdminMapCommandHandler {
                 plugin, mapSetupService, mapCopyService
         );
         this.actions = Map.ofEntries(
+                Map.entry("help", this::help),
                 Map.entry("clear", this::clear),
                 Map.entry("create", this::create),
                 Map.entry("pos1", this::selectPos1),
@@ -63,20 +64,34 @@ final class AdminMapCommandHandler {
 
     boolean handle(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            return false;
+            AdminCommandSupport.sendUsage(plugin, sender,
+                    "/ee map <create|list|status|clear|export|teleport|help> ...", "maps");
+            return true;
         }
         AdminCommandAction action = actions.get(args[1].toLowerCase(Locale.ROOT));
-        return action != null && action.execute(sender, args);
+        if (action == null) {
+            AdminCommandSupport.sendUsage(plugin, sender,
+                    "/ee map <create|list|status|clear|export|teleport|help> ...", "maps");
+            return true;
+        }
+        return action.execute(sender, args);
+    }
+
+    private boolean help(CommandSender sender, String[] args) {
+        plugin.messages().sendList(sender, "help-admin-map-detail");
+        return true;
     }
 
     private boolean clear(CommandSender sender, String[] args) {
         if (args.length < 5) {
-            sender.sendMessage("/ee map clear <EVENT> <mapId> <all|region|spectator|spawns|finishes|checkpoints|checkpoint-blocks|points|beds|shops|areas|chests|generators> [confirm]");
+            AdminCommandSupport.sendUsage(plugin, sender,
+                    "/ee map clear <EVENT> <map> <section> [confirm] - e.g. /ee map clear BEDWARS arena1 beds",
+                    "maps");
             return true;
         }
         if (eventManager.session() != null) {
             plugin.messages().send(sender, "setup-failed", Map.of(
-                    "reason", "stop the active event session before clearing map setup"
+                    "reason", "Stop the active event session before clearing map setup."
             ));
             return true;
         }
@@ -97,7 +112,7 @@ final class AdminMapCommandHandler {
         }
         int removed = mapSetupService.clearMapSection(map.get(), section);
         if (removed < 0) {
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "unknown setup section: " + section));
+            plugin.messages().send(sender, "setup-failed", Map.of("reason", "Unknown setup section: " + section + "."));
             return true;
         }
         plugin.messages().send(sender, "map-clear-done", Map.of(
@@ -113,7 +128,8 @@ final class AdminMapCommandHandler {
             return true;
         }
         if (args.length < 4) {
-            sender.sendMessage("/ee map create <EVENT> <mapId>");
+            AdminCommandSupport.sendUsage(plugin, sender,
+                    "/ee map create <EVENT> <mapId> - e.g. /ee map create BEDWARS arena1", "maps");
             return true;
         }
         EventType type = AdminCommandSupport.parseEvent(plugin, sender, args[2]);
@@ -149,7 +165,7 @@ final class AdminMapCommandHandler {
             return true;
         }
         if (args.length < 4) {
-            sender.sendMessage("/ee map region <EVENT> <mapId>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee map region <EVENT> <mapId>", "maps");
             return true;
         }
         EventType type = AdminCommandSupport.parseEvent(plugin, sender, args[2]);
@@ -160,7 +176,7 @@ final class AdminMapCommandHandler {
         Location pos1 = pos1Selections.get(player.getUniqueId());
         Location pos2 = pos2Selections.get(player.getUniqueId());
         if (map.isEmpty() || pos1 == null || pos2 == null) {
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "missing map or region positions"));
+            plugin.messages().send(sender, "setup-failed", Map.of("reason", "Missing map or region positions."));
             return true;
         }
         map.get().region(CuboidRegion.fromCorners(pos1, pos2));
@@ -175,7 +191,7 @@ final class AdminMapCommandHandler {
             return true;
         }
         if (args.length < 5) {
-            sender.sendMessage("/ee map spawn <EVENT> <mapId> <spawnId>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee map spawn <EVENT> <mapId> <spawnId>", "maps");
             return true;
         }
         Optional<EventMap> map = findMap(sender, args[2], args[3]);
@@ -194,7 +210,7 @@ final class AdminMapCommandHandler {
             return true;
         }
         if (args.length < 4) {
-            sender.sendMessage("/ee map spectator <EVENT> <mapId>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee map spectator <EVENT> <mapId>", "maps");
             return true;
         }
         Optional<EventMap> map = findMap(sender, args[2], args[3]);
@@ -213,7 +229,7 @@ final class AdminMapCommandHandler {
             return true;
         }
         if (args.length < 5) {
-            sender.sendMessage("/ee map checkpoint <EVENT> <mapId> <checkpointId>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee map checkpoint <EVENT> <mapId> <checkpointId>", "maps");
             return true;
         }
         Optional<EventMap> map = findMap(sender, args[2], args[3]);
@@ -228,7 +244,7 @@ final class AdminMapCommandHandler {
 
     private boolean list(CommandSender sender, String[] args) {
         if (args.length < 3) {
-            sender.sendMessage("/ee map list <EVENT>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee map list <EVENT>", "maps");
             return true;
         }
         EventType type = AdminCommandSupport.parseEvent(plugin, sender, args[2]);
@@ -250,7 +266,7 @@ final class AdminMapCommandHandler {
             return true;
         }
         if (args.length < 4) {
-            sender.sendMessage("/ee map tp <EVENT> <mapId>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee map tp <EVENT> <mapId>", "maps");
             return true;
         }
         Optional<EventMap> map = findMap(sender, args[2], args[3]);
@@ -259,7 +275,7 @@ final class AdminMapCommandHandler {
         }
         Location target = AdminCommandSupport.mapTeleportLocation(map.get());
         if (target == null) {
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "map has no loaded world or usable location"));
+            plugin.messages().send(sender, "setup-failed", Map.of("reason", "Map has no loaded world or usable location."));
             return true;
         }
         TeleportService.teleport(plugin, player, target, "admin map teleport");
@@ -288,7 +304,7 @@ final class AdminMapCommandHandler {
     }
 
     private boolean mapNotFound(CommandSender sender) {
-        plugin.messages().send(sender, "setup-failed", Map.of("reason", "map not found"));
+        plugin.messages().send(sender, "setup-failed", Map.of("reason", "Map not found."));
         return true;
     }
 }

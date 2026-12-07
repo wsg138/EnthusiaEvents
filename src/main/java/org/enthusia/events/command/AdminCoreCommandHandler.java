@@ -9,6 +9,7 @@ import org.enthusia.events.event.EventMap;
 import org.enthusia.events.event.EventManager;
 import org.enthusia.events.event.EventType;
 import org.enthusia.events.event.MapSetupService;
+import org.enthusia.events.event.PhaseNames;
 import org.enthusia.events.gui.RestoreConfirmGui;
 import org.enthusia.events.util.TeleportService;
 
@@ -75,7 +76,7 @@ final class AdminCoreCommandHandler {
         }
         Boolean enabled = parseEnabledState(args[1]);
         if (enabled == null) {
-            sender.sendMessage("/ee autostart <on|off|status>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee autostart <on|off|status>", "core");
             return true;
         }
         plugin.getConfig().set("schedule.enabled", enabled);
@@ -104,7 +105,8 @@ final class AdminCoreCommandHandler {
 
     private boolean handleEventToggle(CommandSender sender, String[] args, boolean disabled) {
         if (args.length < 2) {
-            sender.sendMessage(disabled ? "/ee disable <EVENT>" : "/ee enable <EVENT>");
+            AdminCommandSupport.sendUsage(plugin, sender,
+                    disabled ? "/ee disable <EVENT>" : "/ee enable <EVENT>", "core");
             return true;
         }
         EventType type = AdminCommandSupport.parseEvent(plugin, sender, args[1]);
@@ -139,7 +141,7 @@ final class AdminCoreCommandHandler {
 
     private boolean handlePrivateEvent(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage("/ee private <EVENT> [player...]");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee private <EVENT> [player...]", "session");
             return true;
         }
         EventType type = AdminCommandSupport.parseEvent(plugin, sender, args[1]);
@@ -183,7 +185,7 @@ final class AdminCoreCommandHandler {
 
     private boolean handleInvite(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage("/ee invite <player>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee invite <player>", "session");
             return true;
         }
         Player target = Bukkit.getPlayerExact(args[1]);
@@ -230,7 +232,9 @@ final class AdminCoreCommandHandler {
 
     private boolean handleAdvance(CommandSender sender, String[] args) {
         if (eventManager.advancePhase()) {
-            String phase = eventManager.session() == null ? "ended" : eventManager.session().phase().name();
+            String phase = eventManager.session() == null
+                    ? "ended"
+                    : PhaseNames.displayName(plugin.messages(), eventManager.session().phase());
             plugin.messages().send(sender, "event-advanced", Map.of("phase", phase));
         } else {
             plugin.messages().send(sender, "event-advance-failed");
@@ -250,7 +254,7 @@ final class AdminCoreCommandHandler {
             return true;
         }
         if (args.length < 2) {
-            sender.sendMessage("/ee eventtp <EVENT> [mapId]");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee eventtp <EVENT> [mapId]", "session");
             return true;
         }
         EventType type = AdminCommandSupport.parseEvent(plugin, sender, args[1]);
@@ -261,12 +265,12 @@ final class AdminCoreCommandHandler {
                 ? mapSetupService.find(type, args[2])
                 : mapSetupService.mapsFor(type).stream().findFirst();
         if (map.isEmpty()) {
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "map not found"));
+            plugin.messages().send(sender, "setup-failed", Map.of("reason", "Map not found."));
             return true;
         }
         Location target = AdminCommandSupport.mapTeleportLocation(map.get());
         if (target == null) {
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "map has no loaded world or usable location"));
+            plugin.messages().send(sender, "setup-failed", Map.of("reason", "Map has no loaded world or usable location."));
             return true;
         }
         TeleportService.teleport(plugin, player, target, "admin event map teleport");
