@@ -1,17 +1,38 @@
+# EnthusiaEvents configuration.
+# Times are in seconds unless a key says otherwise. Distances are in blocks.
+# Editing a value here never touches map setup data; use /ee setup in game for maps.
+
 schedule:
+  # Master switch for the hourly vote and autostart. When off, staff start
+  # events manually and /event next says so.
   enabled: false
+  # Second of the hour at which the scheduled vote opens (0 = on the hour).
   hourly-vote-second: 0
+  # Minutes past the hour at which chat events may fire (see chat-events below).
   chat-event-minutes: [15, 30, 45]
+  # How long a scheduled or manual vote stays open.
   vote-phase-seconds: 60
+  # Pause between one event ending and a queued event opening.
   queue-delay-seconds: 30
-  join-phase-seconds: 300
+  # How long the join phase stays open before the event starts. Once enough
+  # players are ready, ready-countdown-seconds takes over instead.
+  join-phase-seconds: 120
+  # Shortened countdown used once ready-players have joined.
   ready-countdown-seconds: 60
+  # Final countdown after the join phase closes.
   countdown-seconds: 10
+  # Maximum length of the active phase before the event is called.
   active-phase-seconds: 600
-  trophy-room-seconds: 10
+  # How long everyone stays in the trophy room after an event ends.
+  trophy-room-seconds: 15
+  # Manual (paid) starts are blocked this many minutes before a scheduled
+  # vote so a paid event cannot collide with the hourly vote.
   start-block-window-minutes: 5
 
 locations:
+  # Serialised locations set in game (see /ee setup). Leave empty until set;
+  # empty podium spots are allowed - the podium simply shows fewer heads,
+  # and the plugin warns about it at startup.
   waiting-hub: ""
   waiting-hub-region:
     pos1: ""
@@ -26,6 +47,7 @@ locations:
     third: ""
 
 restrictions:
+  # Commands event participants may not use while in an event.
   blocked-commands:
     - accept
     - tpaccept
@@ -37,20 +59,30 @@ restrictions:
     - warp
     - rtp
     - back
+  # Keep participants inside the event: no teleports out, no portals.
   block-teleports: true
   block-portals: true
+  # Confine players to the waiting hub / trophy room during those phases.
   lock-waiting-hub: true
   lock-trophy-room: true
+  # Players with the admin permission may bypass the restrictions above.
   allow-admin-bypass: true
 
 reset:
+  # Arena reset safety valve: a session never tracks more changed blocks
+  # than this. Raising it costs memory and reset time after big events.
   max-blocks-per-session: 50000
+  # Also track block changes caused by physics (flowing water, falling sand).
   track-physics: false
 
 chat-events:
+  # Timed chat questions (trivia / maths / unscramble) with a cash prize.
   enabled: false
+  # Prize paid to the first correct answer.
   reward: 50.0
+  # Seconds players have to answer before the prompt expires.
   answer-window-seconds: 45
+  # Word pool for the unscramble prompts.
   scramble-words:
     - enthusia
     - events
@@ -59,19 +91,29 @@ chat-events:
     - winner
 
 economy:
+  # What a player pays to start an event themselves (0 or the
+  # enthusia.events.start.free permission makes it free).
   manual-start-cost: 150.0
+  # What a player pays to start a random event.
   random-start-cost: 750.0
+  # Refund the starter when their paid event is cancelled for too few players.
   insufficient-player-refund: true
+  # Default winner prize; individual events can override it in their own config.
   winner-reward: 100.0
 
 events:
+  # Default minimum players to start; individual events can override it.
   min-players: 2
+  # Joined players needed before the shorter ready countdown kicks in.
   ready-players: 2
+  # How many choices a vote offers.
   vote-options: 5
   defaults:
     allow-teleport: false
     allow-ender-pearl: false
     uses-kits: false
+  # Event types that exist at all. Disabled-by-staff events belong in
+  # `disabled` below, not removed from this list.
   enabled:
     - SKYWARS
     - BEDWARS
@@ -98,65 +140,89 @@ events:
   disabled: []
 
 stats:
+  # Write stats to disk on every change (safer) rather than only on shutdown.
   save-on-change: true
 
-# Unverified roadmap additions. Keep opt-ins off until review and deferred proof are complete.
+# Preflight arena checks run before an event starts.
 preflight:
+  # When true, a failed preflight blocks the event from starting.
   enforce-start: false
+  # Most setup points a preflight inspects per map.
   max-points: 128
 
 recovery:
   arena:
+    # Durable arena recovery: restores blocks even after a crash. Off until
+    # an event opts in; turning it on changes how arenas reset.
     enabled: false
     max-blocks: 20000
     blocks-per-tick: 128
   player-history:
+    # Retained snapshots of player inventories for staff reconciliation.
     enabled: false
     retention:
       enabled: false
       keep-resolved: 5
       days: 30
-    # Inspection only. This first slice retains every archive; pending records are never pruned.
+      # Resolved archives are kept for inspection; pending records (players
+      # still waiting on a restore) are never pruned.
 
 speedbuilders:
+  # Private Speedbuilders event. Also add SPEEDBUILDERS to events.enabled
+  # for its private definition; it stays out of public choices either way.
   enabled: false
-  # Also add SPEEDBUILDERS to events.enabled for its private definition; it stays out of public choices.
   memory-seconds: 30
   build-seconds: 90
   rounds: 5
 
 seasons:
+  # Seasonal progress and cosmetic titles. Off unless a season is defined.
   enabled: false
   environment: test
   namespace: ''
   display-timezone: UTC
+  # A session only counts toward a season once it has been active this long.
   minimum-active-seconds: 60
   idle-seconds: 60
   closing-grace-seconds: 0
-  # Optional own-ledger victory titles: <id>: {title: '...', completed: <count>, wins: <count>}
-  # Catalogue and thresholds seal on first ACTIVE session in each season. No external grants.
+  # Optional victory titles of your own: <id>: {title: '...', completed: <count>, wins: <count>}
+  # The catalogue and thresholds lock in when the season's first session goes
+  # active, so set them before the season starts. Titles are granted only
+  # from this ledger, never externally.
   cosmetics: {}
-  # Configure explicit immutable IDs with ISO-8601 UTC start/end instants. Retain closed definitions.
+  # Season definitions with explicit immutable IDs and ISO-8601 UTC
+  # start/end instants. Keep closed seasons here; do not edit them after.
   definitions: {}
 
 parkour:
+  # How far (in blocks) a player may fall below their last safe point
+  # before they are respawned at it.
   fall-distance-below-last-safe-point: 8.0
 
 boat-race:
+  # Largest release wall the plugin will clear at race start.
   max-release-wall-blocks: 10000
 
 horse-race:
+  # Y level a fallen rider is recovered to.
   recovery-y: 65.0
+  # Fall distance (in blocks) below the last safe point before a respawn.
   fall-distance-below-last-safe-point: 96.0
+  # Blocks above the safe point a respawned rider is placed.
   respawn-height-offset: 2.5
 
 brackets:
+  # Pause between bracket matches (Fight/Sumo tournaments).
   match-delay-seconds: 3
 
 capture-players:
+  # Rounds a team must win to take the event.
   rounds-to-win: 3
 
 sounds:
+  # Sounds players hear for small UI moments. Use a Bukkit sound name or a
+  # resource-pack namespaced sound (namespace:path). Give each moment its
+  # own sound - if two share one, players cannot tell them apart.
   event-join:
     sound: ENTITY_PLAYER_LEVELUP
     volume: 0.7

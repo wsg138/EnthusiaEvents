@@ -139,6 +139,17 @@ public final class EventKitService {
         return winner;
     }
 
+    /**
+     * Live kit-vote standings for display (scoreboard/lore). Unlike
+     * {@link #winningKit()} this never locks the result, so it is safe to
+     * poll while voting is still open.
+     */
+    public Map<String, Long> kitVoteStandings() {
+        return selectedKits.values().stream()
+                .filter(kits::containsKey)
+                .collect(java.util.stream.Collectors.groupingBy(value -> value, java.util.stream.Collectors.counting()));
+    }
+
     private Optional<EventKit> resolveWinningKit() {
         if (selectedKits.isEmpty()) {
             return firstKit();

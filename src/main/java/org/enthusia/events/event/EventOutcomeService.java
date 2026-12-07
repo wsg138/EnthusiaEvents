@@ -192,7 +192,7 @@ public final class EventOutcomeService {
         statsService.save();
 
         if (TEAM_RESULT_ANNOUNCEMENT_FIX_TYPES.contains(completedType) && completedRankings.size() > 1) {
-            String message = ChatColor.GOLD + "[Events] " + ChatColor.GREEN + "Winning team: "
+            String message = plugin.messages().prefix() + ChatColor.GREEN + "Winning team: "
                     + ChatColor.WHITE + playerNames(completedRankings) + ".";
             if (session.privateSession()) {
                 eventManager.messageEventPlayers(message);
@@ -249,7 +249,7 @@ public final class EventOutcomeService {
             Player online = winner.getPlayer();
             if (online != null) {
                 plugin.messages().send(online, "event-winner-paid",
-                        Map.of("amount", String.valueOf(pendingReward)));
+                        Map.of("amount", org.enthusia.events.util.MoneyFormat.format(pendingReward)));
             }
         }
     }

@@ -64,7 +64,7 @@ public final class EventDurabilityListener implements Listener {
                 || (root.equals("guild") && subcommand.equals("vault"));
         if (blockedPersistentStorage) {
             event.setCancelled(true);
-            event.getPlayer().sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.RED
+            event.getPlayer().sendMessage(eventManager.chatPrefix() + ChatColor.RED
                     + "That command is disabled while you are in an event.");
         }
     }
@@ -94,7 +94,7 @@ public final class EventDurabilityListener implements Listener {
                 && session.phase() == EventPhase.ACTIVE
                 && session.definition().type() == EventType.RED_LIGHT_GREEN_LIGHT
                 && session.spectators().contains(player.getUniqueId())) {
-            eventManager.messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.RED
+            eventManager.messageEventPlayers(eventManager.chatPrefix() + ChatColor.RED
                     + player.getName() + " was eliminated for moving on red light.");
         }
     }

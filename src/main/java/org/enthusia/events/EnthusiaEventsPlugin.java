@@ -153,6 +153,10 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         eventManager.voteCloseHandler(voteGui::closeVoteViews);
         KitVoteListener kitVoteListener = new KitVoteListener(this, eventManager, kitService);
         eventManager.kitVotingItemsHandler(kitVoteListener::giveVotingItems);
+        org.enthusia.events.event.SpectatorToolsListener spectatorTools =
+                new org.enthusia.events.event.SpectatorToolsListener(this, eventManager);
+        eventManager.spectatorToolsHandler(spectatorTools::giveTools);
+        Bukkit.getPluginManager().registerEvents(spectatorTools, this);
         restoreConfirmGui = new RestoreConfirmGui(this, eventManager);
         scheduler = new EventScheduler(this, eventManager);
         gameplayListener = new EventGameplayListener(this, eventManager);
@@ -204,6 +208,7 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         }
 
         specAuditRegistry.logStartupWarnings();
+        warnIfPodiumUnconfigured();
         scoreboardService.start();
         chatEventService.start();
         scheduler.start();
@@ -242,6 +247,30 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
             snapshotService.save();
         }
         if (traceWriter != null) traceWriter.close();
+    }
+
+    /**
+     * The podium is the trophy room's one visual payoff, and it renders
+     * nothing at all when its locations were never set — silently. Warn once
+     * at boot when a trophy room exists but podium spots do not (audit D5).
+     */
+    private void warnIfPodiumUnconfigured() {
+        String trophyRoom = getConfig().getString("locations.trophy-room", "");
+        if (trophyRoom == null || trophyRoom.isBlank()) {
+            return;
+        }
+        java.util.List<String> missing = new java.util.ArrayList<>();
+        for (String spot : java.util.List.of("first", "second", "third")) {
+            String value = getConfig().getString("locations.podium." + spot, "");
+            if (value == null || value.isBlank()) {
+                missing.add(spot);
+            }
+        }
+        if (!missing.isEmpty()) {
+            getLogger().warning("Trophy room is set but podium location(s) are empty: "
+                    + String.join(", ", missing)
+                    + ". Winners' heads will not appear on the podium until locations.podium.* are set.");
+        }
     }
 
     private Economy resolveEconomy() {

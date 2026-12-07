@@ -241,7 +241,7 @@ public final class BoatRaceService implements Listener {
 
         // EventManager broadcasts to the remaining participants/spectators after removing this racer,
         // so explicitly show the same finish announcement to the racer who just crossed the line.
-        player.sendMessage(org.bukkit.ChatColor.GOLD + "[Events] " + org.bukkit.ChatColor.GREEN
+        player.sendMessage(plugin.messages().prefix() + org.bukkit.ChatColor.GREEN
                 + player.getName() + " finished.");
         eventManager.finishParticipant(player);
     }

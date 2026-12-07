@@ -82,7 +82,7 @@ public final class EventGameplaySafetyListener implements Listener {
             return;
         }
         event.setCancelled(true);
-        player.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.RED
+        player.sendMessage(plugin.messages().prefix() + ChatColor.RED
                 + "External storage is disabled while you are in an event.");
     }
 

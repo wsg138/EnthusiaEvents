@@ -1,6 +1,7 @@
 package org.enthusia.events.event;
 
 import net.milkbowl.vault.economy.Economy;
+import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -103,6 +104,9 @@ public final class EventManager {
     private BukkitTask preStartTask;
     private BukkitTask bracketTask;
     private BukkitTask raceFinishTask;
+    private BossBar sessionBossBar;
+    private BukkitTask bossBarTask;
+    private final java.util.Set<UUID> bossBarViewers = new java.util.HashSet<>();
     private int countdownRemaining;
     private int preStartRemaining;
     private int voteRemaining;
@@ -177,6 +181,9 @@ public final class EventManager {
         if (forced != null && forced.type() == EventType.SPEEDBUILDERS) return false;
         if (isArenaResetting()) return false;
         if (session != null) {
+            return false;
+        }
+        if (manualStartBlockedByScheduledVote()) {
             return false;
         }
         List<EventDefinition> choices = forced == null ? randomAvailableChoices() : validChoice(forced);
@@ -299,26 +306,32 @@ public final class EventManager {
     }
 
     public String manualStartFailureReason(Player player, EventDefinition forced, boolean discountedRandom) {
-        if (isArenaResetting()) return "the previous arena reset is pending; staff can retry it with /ee resetarena";
+        // Reasons are full sentences: they are shown to players verbatim, so
+        // no lowercase fragments and no staff-only advice (that lives in the
+        // event-start-failed-staff-hint message, sent only to staff).
+        if (isArenaResetting()) return "The previous arena reset is still pending.";
         if (session != null) {
-            return "a " + session.definition().displayName() + " event is already running";
+            return "A " + session.definition().displayName() + " event is already running.";
+        }
+        if (manualStartBlockedByScheduledVote()) {
+            return "Manual starts are paused near the scheduled vote (it opens at " + nextVoteClockLabel() + ").";
         }
         if (forced != null && mapSetupService.usableMapsFor(forced.type()).isEmpty()) {
-            return forced.displayName() + " has no completed map setup";
+            return forced.displayName() + " has no completed map setup.";
         }
         if (forced != null && isEventDisabled(forced.type())) {
-            return forced.displayName() + " is disabled by staff";
+            return forced.displayName() + " is disabled by staff.";
         }
         if (forced == null && availableStartChoices().isEmpty()) {
-            return "no events with completed map setup are available";
+            return "No events with completed map setup are available.";
         }
         if (player != null && economy != null && !player.hasPermission("enthusia.events.start.free")) {
             double cost = manualStartCost(player, discountedRandom);
             if (!economy.has(player, cost)) {
-                return "you need $" + MoneyFormat.format(cost) + " to start an event";
+                return "You need $" + MoneyFormat.format(cost) + " to start an event.";
             }
         }
-        return "start conditions were not met";
+        return "Start conditions were not met.";
     }
 
     public void voteCloseHandler(Runnable voteCloseHandler) {
@@ -329,6 +342,32 @@ public final class EventManager {
     public void kitVotingItemsHandler(Consumer<Player> kitVotingItemsHandler) {
         this.kitVotingItemsHandler = kitVotingItemsHandler == null ? player -> {
         } : kitVotingItemsHandler;
+    }
+
+    private Consumer<Player> spectatorToolsHandler = player -> {
+    };
+
+    public void spectatorToolsHandler(Consumer<Player> spectatorToolsHandler) {
+        this.spectatorToolsHandler = spectatorToolsHandler == null ? player -> {
+        } : spectatorToolsHandler;
+    }
+
+    /** Hands a new spectator their tools and the one line explaining them (audit F2). */
+    private void equipSpectator(Player player) {
+        spectatorToolsHandler.accept(player);
+        plugin.messages().send(player, "spectator-explainer");
+    }
+
+    /** Spectator teleporter: jump to a remaining participant (audit F2). */
+    public boolean teleportSpectator(Player spectator, Player target) {
+        if (session == null || target == null
+                || !session.spectators().contains(spectator.getUniqueId())
+                || !session.participants().contains(target.getUniqueId())) {
+            return false;
+        }
+        allowTeleport(spectator.getUniqueId());
+        TeleportService.teleport(plugin, spectator, target.getLocation(), "spectator teleporter");
+        return true;
     }
 
     public void gameplayRuntimeReset(Runnable gameplayRuntimeReset) {
@@ -453,7 +492,7 @@ public final class EventManager {
     public String adminStatusLine() {
         String active = session == null
                 ? "none"
-                : session.definition().displayName() + " / " + session.phase().name()
+                : session.definition().displayName() + " / " + PhaseNames.displayName(plugin.messages(), session.phase())
                 + (session.privateSession() ? " / private / invited " + session.invitedPlayers().size() : "");
         String auto = plugin.getConfig().getBoolean("schedule.enabled", false) ? "enabled" : "disabled";
         String disabled = disabledEvents().isEmpty()
@@ -502,6 +541,11 @@ public final class EventManager {
             TeleportService.teleport(plugin, player, waitingHub, "event waiting hub");
         }
         plugin.messages().send(player, "event-joined");
+        if (session.phase() == EventPhase.JOIN || session.phase() == EventPhase.COUNTDOWN) {
+            // The XP bar is borrowed as the countdown display during the
+            // wait; say so, or players think their level glitched (audit D3).
+            plugin.messages().send(player, "event-joined-xp-note");
+        }
         notifySessionPlayers("event-player-joined", player.getName(), player.getUniqueId());
         playConfiguredSound(player, "sounds.event-join");
         maybeApplyReadyCountdown();
@@ -546,6 +590,7 @@ public final class EventManager {
         player.setGameMode(GameMode.SPECTATOR);
         allowTeleport(player.getUniqueId());
         TeleportService.teleport(plugin, player, map.spectatorSpawn(), "event spectator spawn");
+        equipSpectator(player);
         plugin.messages().send(player, "event-spectating");
         notifySessionPlayers("event-player-spectating", player.getName(), player.getUniqueId());
         return true;
@@ -590,7 +635,7 @@ public final class EventManager {
         if (!session.finalRankings().contains(player.getUniqueId())) {
             session.finalRankings().add(player.getUniqueId());
         }
-        messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.GREEN + player.getName() + " finished.");
+        messageEventPlayers(plugin.messages().prefix() + ChatColor.GREEN + player.getName() + " finished.");
         session.spectators().add(player.getUniqueId());
         player.setGameMode(GameMode.SPECTATOR);
         EventMap map = session.selectedMap();
@@ -598,6 +643,7 @@ public final class EventManager {
             allowTeleport(player.getUniqueId());
             TeleportService.teleport(plugin, player, map.spectatorSpawn(), "finished spectator spawn");
         }
+        equipSpectator(player);
         if (session.participants().isEmpty()) {
             scheduleEndActiveEvent(List.copyOf(session.finalRankings()), 60L);
         } else if (session.definition().type() == EventType.ELYTRA_RACE && session.finalRankings().size() == 1) {
@@ -624,9 +670,10 @@ public final class EventManager {
             allowTeleport(player.getUniqueId());
             TeleportService.teleport(plugin, player, map.spectatorSpawn(), "eliminated spectator spawn");
         }
+        equipSpectator(player);
         sendEliminationMessage(player, reason);
         if (session.definition().type() == EventType.BLOCK_PARTY) {
-            messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW + player.getName() + " was eliminated.");
+            messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW + player.getName() + " was eliminated.");
         }
         player.setGlowing(false);
         if (session.participants().isEmpty()) {
@@ -679,6 +726,11 @@ public final class EventManager {
                 showTitle(player, titleKey, subtitleKey, placeholders, stayMillis);
             }
         }
+    }
+
+    /** The one configured chat prefix (audit C4); listeners without a plugin reference use this. */
+    public String chatPrefix() {
+        return plugin.messages().prefix();
     }
 
     public void messageEventPlayers(String message) {
@@ -918,6 +970,8 @@ public final class EventManager {
     }
 
     private EventSession newSession(EventDefinition definition, EventPhase phase) {
+        kitVoteItemsGiven.clear();
+        kitVoteItemsPhase = null;
         EventSession created = new EventSession(definition, phase);
         created.phaseObserver(next -> plugin.recordSessionEvidence(created, "phase", null));
         plugin.recordSessionEvidence(created, "created", null);
@@ -955,6 +1009,11 @@ public final class EventManager {
                     player.setFlying(false);
                     allowTeleport(uuid);
                     TeleportService.teleport(plugin, player, trophyRoom, "event trophy room");
+                    // Say what this room is and how long it lasts; players
+                    // used to be teleported here in silence (audit D5).
+                    plugin.messages().send(player, "trophy-room-welcome", Map.of(
+                            "seconds", String.valueOf(plugin.getConfig().getLong("schedule.trophy-room-seconds", 15L))
+                    ));
                 }
             }
         }
@@ -994,6 +1053,7 @@ public final class EventManager {
                 }
             }
         }
+        hideBossBar();
         cancelTask();
         cancelActiveTask();
         cancelPreStartTask();
@@ -1001,7 +1061,7 @@ public final class EventManager {
         spawnLocked.clear();
         resetBracketState();
         phaseTask = Bukkit.getScheduler().runTaskLater(plugin, this::finishSession,
-                plugin.getConfig().getLong("schedule.trophy-room-seconds", 10L) * 20L);
+                plugin.getConfig().getLong("schedule.trophy-room-seconds", 15L) * 20L);
     }
 
     private void scheduleEndActiveEvent(List<UUID> rankedPlayers, long delayTicks) {
@@ -1026,6 +1086,7 @@ public final class EventManager {
     public void stop(String reason) {
         if (plugin.speedbuilders() != null) plugin.speedbuilders().stop();
         if (session != null && plugin.seasonProgress() != null) plugin.seasonProgress().cancel(session.id());
+        hideBossBar();
         cancelTask();
         cancelActiveTask();
         cancelPreStartTask();
@@ -1159,10 +1220,43 @@ public final class EventManager {
         return true;
     }
 
-    public String nextHourlyVoteLabel() {
+    /** When the next scheduled vote opens (top of the next hour, plus the configured vote second). */
+    public LocalDateTime nextVoteTime() {
         LocalDateTime now = LocalDateTime.now();
-        LocalDateTime next = now.plusHours(1).truncatedTo(ChronoUnit.HOURS);
-        return next.toString().replace('T', ' ');
+        return now.plusHours(1).truncatedTo(ChronoUnit.HOURS)
+                .plusSeconds(plugin.getConfig().getInt("schedule.hourly-vote-second", 0));
+    }
+
+    /** Player-friendly label for the next vote: "in 23 minutes, at 7:00 PM" — never a raw timestamp. */
+    public String nextHourlyVoteLabel() {
+        LocalDateTime next = nextVoteTime();
+        long minutes = Math.max(0L, Duration.between(LocalDateTime.now(), next).toMinutes());
+        String relative = minutes <= 0L
+                ? "now"
+                : "in " + minutes + " minute" + (minutes == 1L ? "" : "s");
+        return relative + ", at " + nextVoteClockLabel();
+    }
+
+    /** Clock-time label for the next scheduled vote, e.g. "7:00 PM". */
+    public String nextVoteClockLabel() {
+        return nextVoteTime().format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", Locale.US));
+    }
+
+    /**
+     * F5: schedule.start-block-window-minutes used to be a promise no code
+     * kept. Manual starts are now actually blocked inside the window before
+     * a scheduled vote, so a paid event cannot collide with the hourly vote.
+     */
+    public boolean manualStartBlockedByScheduledVote() {
+        if (!plugin.getConfig().getBoolean("schedule.enabled", false)) {
+            return false;
+        }
+        int window = plugin.getConfig().getInt("schedule.start-block-window-minutes", 5);
+        if (window <= 0) {
+            return false;
+        }
+        long minutes = Duration.between(LocalDateTime.now(), nextVoteTime()).toMinutes();
+        return minutes < window;
     }
 
     public long minutesUntilNextHour() {
@@ -1171,6 +1265,7 @@ public final class EventManager {
     }
 
     public void shutdown() {
+        hideBossBar();
         cancelTask();
         cancelActiveTask();
         cancelPreStartTask();
@@ -1268,7 +1363,7 @@ public final class EventManager {
             return;
         }
         readyCountdownApplied = false;
-        countdownRemaining = plugin.getConfig().getInt("schedule.join-phase-seconds", 300);
+        countdownRemaining = plugin.getConfig().getInt("schedule.join-phase-seconds", 120);
         phaseTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickJoinCountdown, 20L, 20L);
     }
 
@@ -1278,6 +1373,7 @@ public final class EventManager {
             return;
         }
         refreshKitVotingItems();
+        updateKitVoteLeaderValue();
         maybeApplyReadyCountdown();
         if (countdownRemaining <= 0) {
             if (!hasEnoughPlayersForStart()) {
@@ -1296,7 +1392,11 @@ public final class EventManager {
                 "min", String.valueOf(minPlayers(session.definition().type()))
             )));
         }
-        updateCountdownExperience(countdownRemaining, plugin.getConfig().getInt("schedule.join-phase-seconds", 300));
+        updateCountdownExperience(countdownRemaining, plugin.getConfig().getInt("schedule.join-phase-seconds", 120));
+        int bossBarTotal = session.phase() == EventPhase.COUNTDOWN
+                ? plugin.getConfig().getInt("schedule.ready-countdown-seconds", 60)
+                : plugin.getConfig().getInt("schedule.join-phase-seconds", 120);
+        refreshWaitingBossBar(countdownRemaining, bossBarTotal);
         countdownRemaining--;
     }
 
@@ -1455,6 +1555,7 @@ public final class EventManager {
                     ), 1100L);
                 }
                 updateCountdownExperience(preStartRemaining, 5);
+                refreshWaitingBossBar(preStartRemaining, 5);
                 playPreStartCountdownSound(preStartRemaining);
                 preStartRemaining--;
             }
@@ -1509,7 +1610,6 @@ public final class EventManager {
         showTitleToParticipants("title-go", "title-go-subtitle", Map.of(
                 "event", session.definition().displayName()
         ), 1500L);
-        playGlobalEventStartSound();
         if ((session.definition().type() == EventType.BOAT_RACE || session.definition().type() == EventType.PARKOUR
                 || session.definition().type() == EventType.HORSE_RACE)
                 && boatRaceService != null) {
@@ -1524,6 +1624,8 @@ public final class EventManager {
             plugin.speedbuilders().start(session); return;
         }
         scheduleActiveTimer(session.definition().type());
+        refreshActiveBossBar();
+        startActiveBossBarTask();
     }
 
     private void updateCountdownExperience(int seconds, int totalSeconds) {
@@ -1540,28 +1642,183 @@ public final class EventManager {
         }
     }
 
+    private final java.util.Set<UUID> kitVoteItemsGiven = new java.util.HashSet<>();
+    private EventPhase kitVoteItemsPhase;
+
+    private boolean isKitVoteEvent(EventType type) {
+        return type == EventType.FIGHT_1V1 || type == EventType.FIGHT_2V2 || type == EventType.FIGHT_FFA;
+    }
+
+    /**
+     * Kit voting items are given ONCE per phase entry (and on join, via
+     * join()), never re-seized every second: the old per-second refresh
+     * undid anything a player did with their first nine hotbar slots for
+     * the whole join phase (audit F7). The live tally rides the scoreboard
+     * instead — see updateKitVoteLeaderValue.
+     */
     private void refreshKitVotingItems() {
-        if (session == null) {
-            return;
-        }
-        if (session.definition().type() != EventType.FIGHT_1V1
-                && session.definition().type() != EventType.FIGHT_2V2
-                && session.definition().type() != EventType.FIGHT_FFA) {
+        if (session == null || !isKitVoteEvent(session.definition().type())) {
             return;
         }
         if (session.phase() != EventPhase.JOIN && session.phase() != EventPhase.COUNTDOWN) {
             return;
         }
+        if (kitVoteItemsPhase != session.phase()) {
+            kitVoteItemsGiven.clear();
+            kitVoteItemsPhase = session.phase();
+        }
         for (UUID uuid : session.participants()) {
-            Player player = Bukkit.getPlayer(uuid);
-            if (player != null) {
-                kitVotingItemsHandler.accept(player);
+            if (kitVoteItemsGiven.add(uuid)) {
+                Player player = Bukkit.getPlayer(uuid);
+                if (player != null) {
+                    kitVotingItemsHandler.accept(player);
+                }
             }
         }
     }
 
+    private void updateKitVoteLeaderValue() {
+        if (session == null || !isKitVoteEvent(session.definition().type())
+                || (session.phase() != EventPhase.JOIN && session.phase() != EventPhase.COUNTDOWN)) {
+            runtimeScoreboardValues.remove("kit-leader");
+            return;
+        }
+        Map<String, Long> standings = kitService.kitVoteStandings();
+        Map.Entry<String, Long> leader = standings.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry::getKey))
+                .findFirst()
+                .orElse(null);
+        if (leader == null) {
+            runtimeScoreboardValues.remove("kit-leader");
+            return;
+        }
+        String kitName = kitService.kit(leader.getKey())
+                .map(org.enthusia.events.kit.EventKitService.EventKit::name)
+                .orElse(leader.getKey());
+        runtimeScoreboardValues.put("kit-leader", kitName + " - " + leader.getValue()
+                + " vote" + (leader.getValue() == 1L ? "" : "s"));
+    }
+
+    /**
+     * Boss bar furniture for the waiting and active phases (audit D2):
+     * before this, phase timing existed only as chat lines and the borrowed
+     * XP bar, so a player who looked away had no idea how long was left.
+     * During JOIN the bar also carries the one number that creates urgency —
+     * how many more players are needed (audit F1).
+     */
+    private void refreshWaitingBossBar(int secondsRemaining, int totalSeconds) {
+        if (session == null) {
+            return;
+        }
+        int min = minPlayers(session.definition().type());
+        int joined = session.participants().size();
+        String name;
+        if (joined < min && !session.adminStarted()) {
+            name = plugin.messages().format("bossbar-join-need", Map.of(
+                    "event", session.definition().displayName(),
+                    "time", formatDuration(Math.max(0, secondsRemaining)),
+                    "needed", String.valueOf(min - joined)
+            ));
+        } else {
+            name = plugin.messages().format("bossbar-join", Map.of(
+                    "event", session.definition().displayName(),
+                    "time", formatDuration(Math.max(0, secondsRemaining))
+            ));
+        }
+        showBossBar(name, secondsRemaining, totalSeconds, BossBar.Color.YELLOW);
+    }
+
+    private void refreshActiveBossBar() {
+        if (session == null || session.phase() != EventPhase.ACTIVE) {
+            return;
+        }
+        long total = eventConfigService.activePhaseSeconds(session.definition().type(),
+                plugin.getConfig().getLong("schedule.active-phase-seconds", 600L));
+        long remaining = activeSecondsRemaining();
+        if (total <= 0L) {
+            showBossBar(plugin.messages().format("bossbar-active-open", Map.of(
+                    "event", session.definition().displayName()
+            )), 1, 1, BossBar.Color.GREEN);
+            return;
+        }
+        showBossBar(plugin.messages().format("bossbar-active", Map.of(
+                "event", session.definition().displayName(),
+                "time", formatDuration((int) Math.min(Integer.MAX_VALUE, remaining))
+        )), (int) Math.min(Integer.MAX_VALUE, remaining), (int) Math.min(Integer.MAX_VALUE, total), BossBar.Color.GREEN);
+    }
+
+    private void showBossBar(String legacyName, int remaining, int total, BossBar.Color color) {
+        Component name = LegacyComponentSerializer.legacySection().deserialize(legacyName);
+        float progress = total <= 0 ? 1.0F : Math.max(0.0F, Math.min(1.0F, remaining / (float) total));
+        if (sessionBossBar == null) {
+            sessionBossBar = BossBar.bossBar(name, progress, color, BossBar.Overlay.PROGRESS);
+        } else {
+            sessionBossBar.name(name);
+            sessionBossBar.progress(progress);
+            sessionBossBar.color(color);
+        }
+        java.util.Set<UUID> wanted = new java.util.HashSet<>();
+        if (session != null) {
+            wanted.addAll(session.participants());
+            wanted.addAll(session.spectators());
+        }
+        for (UUID uuid : wanted) {
+            Player player = Bukkit.getPlayer(uuid);
+            if (player != null && bossBarViewers.add(uuid)) {
+                player.showBossBar(sessionBossBar);
+            }
+        }
+        for (UUID uuid : new java.util.ArrayList<>(bossBarViewers)) {
+            if (!wanted.contains(uuid)) {
+                Player player = Bukkit.getPlayer(uuid);
+                if (player != null) {
+                    player.hideBossBar(sessionBossBar);
+                }
+                bossBarViewers.remove(uuid);
+            }
+        }
+    }
+
+    private void startActiveBossBarTask() {
+        cancelBossBarTask();
+        bossBarTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            synchronized (this) {
+                if (session == null || session.phase() != EventPhase.ACTIVE) {
+                    cancelBossBarTask();
+                    hideBossBar();
+                    return;
+                }
+                refreshActiveBossBar();
+            }
+        }, 20L, 20L);
+    }
+
+    private void cancelBossBarTask() {
+        if (bossBarTask != null) {
+            bossBarTask.cancel();
+            bossBarTask = null;
+        }
+    }
+
+    private void hideBossBar() {
+        cancelBossBarTask();
+        if (sessionBossBar != null) {
+            for (UUID uuid : bossBarViewers) {
+                Player player = Bukkit.getPlayer(uuid);
+                if (player != null) {
+                    player.hideBossBar(sessionBossBar);
+                }
+            }
+            sessionBossBar = null;
+        }
+        bossBarViewers.clear();
+    }
+
     private void clearCountdownExperience() {
-        if (session == null || session.definition().type() == EventType.BLOCK_PARTY) {
+        // Every event clears the borrowed XP bar the same way; Block Party
+        // used to be silently skipped here, leaving its players with a
+        // drained bar after the countdown (audit D3).
+        if (session == null) {
             return;
         }
         for (UUID uuid : session.participants()) {
@@ -1585,21 +1842,6 @@ public final class EventManager {
         }
     }
 
-    private void playGlobalEventStartSound() {
-        if (session == null) {
-            return;
-        }
-        if (session.privateSession()) {
-            return;
-        }
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (session.participants().contains(player.getUniqueId()) || session.spectators().contains(player.getUniqueId())) {
-                continue;
-            }
-            player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 0.75F, 1.1F);
-        }
-    }
-
     private void cancelForNotEnoughPlayers() {
         if (session == null) {
             return;
@@ -1614,6 +1856,7 @@ public final class EventManager {
         )));
         restoreAll(session.participants());
         restoreAll(session.spectators());
+        hideBossBar();
         session = null;
         playerVotes.clear();
         runtimeScoreboardValues.clear();
@@ -1773,6 +2016,7 @@ public final class EventManager {
         restoreAll(finished.participants());
         restoreAll(finished.spectators());
         resetRuntimeServices();
+        hideBossBar();
         session = null;
         playerVotes.clear();
         runtimeScoreboardValues.clear();
@@ -2116,20 +2360,25 @@ public final class EventManager {
     }
 
     private void broadcastVotePrompt() {
-        Bukkit.broadcast(Component.text("[Events] ", NamedTextColor.GOLD)
-                .append(Component.text("An event is starting soon. ", NamedTextColor.YELLOW))
-                .append(Component.text("Click Here", NamedTextColor.AQUA)
+        // Prompt wording lives in messages.yml (audit C5); only the click
+        // behaviour stays in code. The prefix is the configured one (C4).
+        var serializer = LegacyComponentSerializer.legacySection();
+        Component message = serializer.deserialize(plugin.messages().prefix())
+                .append(serializer.deserialize(plugin.messages().get("vote-prompt-lead")))
+                .append(serializer.deserialize(plugin.messages().get("vote-prompt-click"))
                         .clickEvent(ClickEvent.runCommand("/event vote")))
-                .append(Component.text(" or type /event vote to vote on what event to play next.", NamedTextColor.GRAY)));
+                .append(serializer.deserialize(plugin.messages().get("vote-prompt-tail")));
+        Bukkit.broadcast(message);
     }
 
     private void broadcastJoinPrompt(String eventName, String source) {
-        String sourceText = source.equals("vote") ? "The vote chose " + eventName + ". " : eventName + " is open. ";
-        Component message = Component.text("[Events] ", NamedTextColor.GOLD)
-                .append(Component.text(sourceText, NamedTextColor.YELLOW))
-                .append(Component.text("Click to join", NamedTextColor.GREEN).decorate(net.kyori.adventure.text.format.TextDecoration.UNDERLINED)
+        var serializer = LegacyComponentSerializer.legacySection();
+        String leadKey = source.equals("vote") ? "join-prompt-vote-lead" : "join-prompt-lead";
+        Component message = serializer.deserialize(plugin.messages().prefix())
+                .append(serializer.deserialize(plugin.messages().format(leadKey, Map.of("event", eventName))))
+                .append(serializer.deserialize(plugin.messages().get("join-prompt-click"))
                         .clickEvent(ClickEvent.runCommand("/event join")))
-                .append(Component.text(" or type /event join.", NamedTextColor.GRAY));
+                .append(serializer.deserialize(plugin.messages().get("join-prompt-tail")));
         if (session != null && session.privateSession()) {
             for (UUID uuid : privateAudience()) {
                 Player player = Bukkit.getPlayer(uuid);
@@ -2140,6 +2389,13 @@ public final class EventManager {
             return;
         }
         Bukkit.broadcast(message);
+        // One soft blip alongside the text, for players who are not in the
+        // event — never the challenge-complete fanfare (audit D4).
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            if (!isEventPlayer(online.getUniqueId())) {
+                online.playSound(online.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 0.4F, 1.0F);
+            }
+        }
     }
 
     public boolean teleportGameParticipant(Player player, Location destination) {
@@ -2202,7 +2458,7 @@ public final class EventManager {
             if (player != null) {
                 spawnLocked.remove(uuid);
                 player.setGameMode(GameMode.SPECTATOR);
-                player.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.GRAY
+                player.sendMessage(plugin.messages().prefix() + ChatColor.GRAY
                         + "You are waiting for your bracket match.");
             }
         }
@@ -2239,7 +2495,7 @@ public final class EventManager {
                 winner.setFireTicks(0);
                 winner.setGameMode(GameMode.SPECTATOR);
                 spawnLocked.remove(winnerId);
-                messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.GREEN
+                messageEventPlayers(plugin.messages().prefix() + ChatColor.GREEN
                         + winner.getName() + " won the bracket match.");
             }
         }
@@ -2285,7 +2541,7 @@ public final class EventManager {
         Player firstPlayer = Bukkit.getPlayer(first);
         Player secondPlayer = Bukkit.getPlayer(second);
         if (firstPlayer != null && secondPlayer != null) {
-            messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW
+            messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW
                     + firstPlayer.getName() + " vs " + secondPlayer.getName() + ".");
         }
     }
@@ -2347,7 +2603,7 @@ public final class EventManager {
         prepareBracketTeam(firstTeam, spawns, 0);
         prepareBracketTeam(secondTeam, spawns, 1);
         prepareWaitingBracketPlayers();
-        messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW
+        messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW
                 + teamNames(firstTeam) + " vs " + teamNames(secondTeam) + ".");
     }
 
@@ -2393,7 +2649,7 @@ public final class EventManager {
                 winner.setGameMode(GameMode.SPECTATOR);
                 spawnLocked.remove(uuid);
             }
-            messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.GREEN
+            messageEventPlayers(plugin.messages().prefix() + ChatColor.GREEN
                     + teamNames(onlineWinners) + " won the bracket match.");
         }
         scheduleNextBracketMatch();
@@ -2427,7 +2683,7 @@ public final class EventManager {
             if (player != null) {
                 spawnLocked.remove(uuid);
                 player.setGameMode(GameMode.SPECTATOR);
-                player.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.GRAY
+                player.sendMessage(plugin.messages().prefix() + ChatColor.GRAY
                         + "You are waiting for your bracket match.");
             }
         }

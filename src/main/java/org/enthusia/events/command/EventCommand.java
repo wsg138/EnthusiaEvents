@@ -93,7 +93,7 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
             return;
         }
         plugin.messages().send(player, "active-event", Map.of(
-                "phase", session.phase().name(),
+                "phase", org.enthusia.events.event.PhaseNames.displayName(plugin.messages(), session.phase()),
                 "event", session.definition().displayName()
         ));
     }
@@ -104,7 +104,8 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
             if (session == null) {
                 plugin.messages().send(player, "event-not-running");
             } else {
-                plugin.messages().send(player, "event-join-closed", Map.of("phase", session.phase().name()));
+                plugin.messages().send(player, "event-join-closed", Map.of(
+                        "phase", org.enthusia.events.event.PhaseNames.displayName(plugin.messages(), session.phase())));
             }
         }
         return true;
@@ -132,6 +133,12 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
     private boolean start(Player player, String[] args) {
         if (eventManager.hasSession()) {
             sendStartFailure(player, null);
+            return true;
+        }
+        if (eventManager.manualStartBlockedByScheduledVote()) {
+            plugin.messages().send(player, "event-start-blocked-vote", Map.of(
+                    "time", eventManager.nextVoteClockLabel()
+            ));
             return true;
         }
         if (args.length < 2) {
@@ -172,6 +179,11 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
         plugin.messages().send(player, "event-start-failed", Map.of(
                 "reason", eventManager.manualStartFailureReason(player, selected, false)
         ));
+        // Staff-only advice stays out of the player-facing reason (audit C8)
+        // and is only ever shown to players holding the admin permission.
+        if (eventManager.isArenaResetting() && player.hasPermission("enthusia.events.admin")) {
+            plugin.messages().send(player, "event-start-failed-staff-hint");
+        }
     }
 
     private boolean openStats(Player player) {
@@ -180,6 +192,10 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
     }
 
     private boolean sendNextEvent(Player player) {
+        if (!plugin.getConfig().getBoolean("schedule.enabled", false)) {
+            plugin.messages().send(player, "next-event-disabled");
+            return true;
+        }
         plugin.messages().send(player, "next-event", Map.of("time", eventManager.nextHourlyVoteLabel()));
         return true;
     }

@@ -45,12 +45,36 @@ class MessagesResourceTest {
             "setup-progress-title", "setup-progress-complete", "setup-progress-complete-hint",
             "setup-progress-needed-header", "setup-progress-missing",
             "setup-progress-set-header", "setup-progress-set",
-            "setup-wizard-opened"
+            "setup-wizard-opened",
+            // Polish batch 2 (NOTICEABLE tier)
+            "phase-idle", "phase-vote", "phase-join", "phase-countdown", "phase-prestart",
+            "phase-active", "phase-trophy", "phase-cooldown",
+            "bossbar-join", "bossbar-join-need", "bossbar-active", "bossbar-active-open",
+            "event-joined-xp-note", "trophy-room-welcome",
+            "event-start-blocked-vote", "event-start-failed-staff-hint", "next-event-disabled",
+            "spectator-explainer", "spectator-compass-name", "spectator-compass-lore",
+            "spectator-leave-name", "spectator-leave-lore", "spectator-gui-title", "spectator-gui-empty",
+            "vote-prompt-lead", "vote-prompt-click", "vote-prompt-tail",
+            "join-prompt-vote-lead", "join-prompt-lead", "join-prompt-click", "join-prompt-tail",
+            "vote-gui-your-vote", "vote-gui-vote-count", "vote-gui-click", "vote-gui-time-left",
+            "start-gui-min-players", "start-gui-duration", "start-gui-reward",
+            "start-gui-unavailable-disabled", "start-gui-unavailable-setup",
+            "gui-close", "gui-back", "gui-next-page", "gui-previous-page", "gui-page",
+            "stats-gui-unknown-player", "leaderboard-pick-event",
+            "browse-gui-duration", "browse-gui-reward", "browse-gui-min-players",
+            "schedule-gui-next-vote", "schedule-gui-votes-off", "schedule-gui-autostart",
+            "schedule-gui-queue", "schedule-gui-queue-empty", "schedule-gui-disabled",
+            "schedule-gui-disabled-none",
+            "kit-vote-more-kits", "kit-vote-page", "kit-vote-leading", "kit-vote-count",
+            "admin-usage", "admin-usage-help",
+            "setup-validation-header", "setup-validation-line",
+            "chat-event-question", "chat-event-halfway", "chat-event-expired", "chat-event-winner"
     );
 
     private static final List<String> REQUIRED_LISTS = List.of(
             "help-player", "help-admin", "help-admin-core", "help-admin-session",
             "help-admin-recovery", "help-admin-maps", "help-admin-setup", "help-admin-kits",
+            "help-admin-map-detail",
             "setup-lore-pos1", "setup-lore-pos2", "setup-lore-spawn", "setup-lore-team-spawn",
             "setup-lore-spectator", "setup-lore-checkpoint", "setup-lore-checkpoint-spawn",
             "setup-lore-finish", "setup-lore-chest", "setup-lore-generator", "setup-lore-point",
@@ -101,6 +125,28 @@ class MessagesResourceTest {
         for (String key : REQUIRED_LISTS) {
             assertFalse(messages.getList(key).isEmpty(), "messages.yml list is missing or empty: " + key);
         }
+    }
+
+    @Test
+    void deadKeysAreGoneFromDefaultsAndRemovedFromExistingInstalls() throws Exception {
+        // Audit C5: these keys had no send sites. They must not ship in the
+        // defaults, and the upgrade must strip them from existing files.
+        Messages fresh = messages();
+        for (String dead : List.of("vote-started", "vote-starting-soon",
+                "join-countdown-started", "countdown-started", "manual-started")) {
+            assertTrue(fresh.get(dead).isBlank(), "dead key still has a default: " + dead);
+        }
+
+        File existing = new File(dataFolder.toFile(), "messages.yml");
+        java.nio.file.Files.writeString(existing.toPath(), """
+                prefix: "&8[&6Events&8]&r "
+                vote-started: "{prefix}&6An event is starting soon."
+                manual-started: "{prefix}&eStarted a manual event vote."
+                """);
+        messages();
+        String saved = java.nio.file.Files.readString(existing.toPath());
+        assertFalse(saved.contains("vote-started:"), "dead key vote-started must be removed on upgrade");
+        assertFalse(saved.contains("manual-started:"), "dead key manual-started must be removed on upgrade");
     }
 
     @Test

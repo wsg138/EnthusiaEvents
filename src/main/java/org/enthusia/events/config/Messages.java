@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 public final class Messages {
@@ -53,6 +54,15 @@ public final class Messages {
         return ChatColor.translateAlternateColorCodes('&', raw.replace("{prefix}", config.getString("prefix", "")));
     }
 
+    /**
+     * The one configured chat prefix, colour-translated. Every broadcast in
+     * the plugin uses this (or a message key containing {prefix}); no code
+     * may hardcode its own "[Events]" variant.
+     */
+    public String prefix() {
+        return ChatColor.translateAlternateColorCodes('&', config.getString("prefix", ""));
+    }
+
     public void send(CommandSender sender, String key) {
         sender.sendMessage(get(key));
     }
@@ -93,18 +103,19 @@ public final class Messages {
     }
 
     private void upgradeManagedMessages(YamlConfiguration defaults) {
+        // Dead keys removed from the defaults (audit C5): they had no send
+        // sites, so staff editing them changed nothing. Drop them from
+        // existing files too so the file stops lying.
+        for (String deadKey : List.of("vote-started", "vote-starting-soon",
+                "join-countdown-started", "countdown-started", "manual-started")) {
+            if (config.contains(deadKey)) {
+                config.set(deadKey, null);
+            }
+        }
         replaceIfOld(defaults, "manual-event-started-by",
                 "{prefix}&e{event} has been started by &f{player}&e. Run &f/event join&e.");
         replaceIfOld(defaults, "manual-event-started-by",
                 "{prefix}&6{event}&7 was started by &f{player}&7.");
-        replaceIfOld(defaults, "join-countdown-started",
-                "{prefix}&e{event} join phase started. Run &f/event join&e. Starts in &f{seconds}&e seconds, minimum players: &f{min}&e.");
-        replaceIfOld(defaults, "join-countdown-started",
-                "{prefix}&6{event}&7 is open. &f{players}&7 players joined. Starts in &f{seconds}s&7.");
-        replaceIfOld(defaults, "vote-started",
-                "{prefix}&6Event vote started. &7Use &f/event vote&7 to choose what plays next.");
-        replaceIfOld(defaults, "vote-starting-soon",
-                "{prefix}&6An event is starting soon. &7Use &f/event vote&7 to pick the event.");
         replaceIfOld(defaults, "countdown-tick",
                 "{prefix}&e{event} starting in &f{seconds}&e seconds. Players: &f{players}/{min}&e.");
         replaceIfOld(defaults, "countdown-tick",

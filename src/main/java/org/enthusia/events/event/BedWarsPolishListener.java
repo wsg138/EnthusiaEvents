@@ -164,7 +164,7 @@ public final class BedWarsPolishListener implements Listener {
                 return;
             }
             int place = current.finalRankings().indexOf(playerId) + 1;
-            finisher.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.GREEN
+            finisher.sendMessage(eventManager.chatPrefix() + ChatColor.GREEN
                     + "You finished! " + ChatColor.YELLOW + "Place: #" + place);
         });
     }

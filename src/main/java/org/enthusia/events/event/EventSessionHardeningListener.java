@@ -399,7 +399,7 @@ public final class EventSessionHardeningListener implements Listener {
         for (long threshold : DEATHMATCH_COUNTDOWN_SECONDS) {
             if (untilDeathmatch <= threshold && untilDeathmatch >= threshold - 1L
                     && deathmatchAnnouncements.add(threshold)) {
-                eventManager.messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW
+                eventManager.messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW
                         + "Deathmatch in " + formatDuration(threshold) + ". Remaining beds will be removed.");
                 if (threshold <= 10L) {
                     for (UUID uuid : session.participants()) {
