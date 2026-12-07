@@ -112,10 +112,10 @@ public final class EventToolsGui implements Listener {
                 "§7Minimum players and map readiness still apply.")));
         inv.setItem(29, itemRaw(Material.LEVER, "§6Autostart", List.of(
                 plugin.messages().format("schedule-gui-autostart", Map.of("state", enabled ? "enabled" : "disabled")))));
-        // EventManager exposes no queue peek, so the panel can only report the empty state;
-        // a queued definition becomes visible once EventManager grows an accessor.
-        inv.setItem(31, itemRaw(Material.CHEST, "§6Queue", List.of(
-                plugin.messages().get("schedule-gui-queue-empty"))));
+        org.enthusia.events.event.EventDefinition queued = manager.queuedNext();
+        inv.setItem(31, itemRaw(Material.CHEST, "§6Queue", List.of(queued == null
+                ? plugin.messages().get("schedule-gui-queue-empty")
+                : plugin.messages().format("schedule-gui-queue", Map.of("event", queued.displayName())))));
         List<EventType> disabled = manager.disabledEvents();
         inv.setItem(33, itemRaw(Material.BARRIER, "§6Disabled events", List.of(disabled.isEmpty()
                 ? plugin.messages().get("schedule-gui-disabled-none")

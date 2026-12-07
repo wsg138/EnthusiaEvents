@@ -982,6 +982,21 @@ public final class EventManager {
         return session;
     }
 
+    /** Seconds left in the current vote phase (0 when not voting); the vote GUI's clock reads this. */
+    public int voteSecondsRemaining() {
+        return session != null && session.phase() == EventPhase.VOTE ? Math.max(0, voteRemaining) : 0;
+    }
+
+    /** The event queued to start after the current one, or null when the queue is empty. */
+    public EventDefinition queuedNext() {
+        return queue.peek();
+    }
+
+    /** A player's current vote in the active vote phase, or null when they have not voted. */
+    public EventType playerVote(UUID playerId) {
+        return playerVotes.get(playerId);
+    }
+
     public Map<EventType, Integer> liveVotes() {
         return session == null ? Map.of() : new HashMap<>(session.votes());
     }

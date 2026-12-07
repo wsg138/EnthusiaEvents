@@ -101,7 +101,10 @@ public final class EventVoteGui {
         GuiStyle.fill(inventory);
         List<Map.Entry<EventType, Integer>> entries = new ArrayList<>(session.votes().entrySet());
         int slot = GuiStyle.centeredStart(9, entries.size());
-        EventType mine = lastVotes.get(player.getUniqueId());
+        EventType mine = eventManager.playerVote(player.getUniqueId());
+        if (mine == null) {
+            mine = lastVotes.get(player.getUniqueId());
+        }
         for (Map.Entry<EventType, Integer> entry : entries) {
             if (slot >= 18) {
                 break;
@@ -111,9 +114,8 @@ public final class EventVoteGui {
                 inventory.setItem(slot++, voteItem(definition, entry.getValue(), entry.getKey() == mine));
             }
         }
-        // No live vote-countdown accessor exists on EventManager/EventSession, so the clock
-        // shows the configured vote window (schedule.vote-phase-seconds); see the batch report.
-        long voteSeconds = plugin.getConfig().getLong("schedule.vote-phase-seconds", 60L);
+        // Live countdown from EventManager (batch-2 integration accessor).
+        long voteSeconds = eventManager.voteSecondsRemaining();
         inventory.setItem(22, GuiStyle.button(Material.CLOCK,
                 plugin.messages().format("vote-gui-time-left", Map.of("time", GuiStyle.formatDuration(voteSeconds))),
                 List.of()));
