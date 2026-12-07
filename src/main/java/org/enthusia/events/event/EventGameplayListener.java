@@ -414,6 +414,9 @@ public final class EventGameplayListener implements Listener {
                 && canBreakSpleefBlock(map, event.getBlock())) {
             return;
         }
+        if (eventManager.allowsSessionCobwebBreak(event.getPlayer(), event.getBlock())) {
+            return;
+        }
         event.setCancelled(true);
     }
 
@@ -443,6 +446,9 @@ public final class EventGameplayListener implements Listener {
                 }
                 bedWarsPlacedBlocks.add(locationKey(event.getBlockPlaced().getLocation()));
             }
+            return;
+        }
+        if (eventManager.allowsSessionCobwebPlacement(event.getPlayer(), event.getBlockPlaced())) {
             return;
         }
         event.setCancelled(true);

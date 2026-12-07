@@ -86,7 +86,9 @@ class MessagesResourceTest {
             "actionbar-team-chest-full", "actionbar-label-rescuing", "actionbar-respawning",
             "actionbar-respawned",
             "bedwars-shop-title", "bedwars-upgrades-title", "bedwars-shop-ladder-lore",
-            "bedwars-quickbuy-empty-name"
+            "bedwars-quickbuy-empty-name",
+            // Session placement allowlist (cobwebs / water buckets)
+            "blocked-arena-water"
     );
 
     private static final List<String> REQUIRED_LISTS = List.of(

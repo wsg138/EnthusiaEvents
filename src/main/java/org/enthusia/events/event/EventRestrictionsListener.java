@@ -2,6 +2,7 @@ package org.enthusia.events.event;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.block.Block;
 import org.bukkit.entity.EnderPearl;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -16,6 +17,7 @@ import org.bukkit.event.inventory.CraftItemEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.player.PlayerBucketFillEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerBedEnterEvent;
@@ -259,6 +261,9 @@ public final class EventRestrictionsListener implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onBlockPlace(BlockPlaceEvent event) {
+        if (eventManager.allowsSessionCobwebPlacement(event.getPlayer(), event.getBlockPlaced())) {
+            return;
+        }
         if (shouldBlockMapEdit(event.getPlayer(), event.getBlockPlaced().getLocation())) {
             event.setCancelled(true);
         }
@@ -266,9 +271,39 @@ public final class EventRestrictionsListener implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent event) {
+        if (eventManager.allowsSessionCobwebBreak(event.getPlayer(), event.getBlock())) {
+            return;
+        }
         if (shouldBlockMapEdit(event.getPlayer(), event.getBlock().getLocation())) {
             event.setCancelled(true);
         }
+    }
+
+    /**
+     * Picking up water is only allowed from water this session placed.
+     * Scooping up water that was part of the arena before the event would
+     * remove an arena block, which participants may never do; the reset
+     * service has no pre-event state to restore for it.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBucketFill(PlayerBucketFillEvent event) {
+        EventSession session = eventManager.session();
+        if (session == null || (session.phase() != EventPhase.ACTIVE && session.phase() != EventPhase.PRESTART)) {
+            return;
+        }
+        if (!session.participants().contains(event.getPlayer().getUniqueId())) {
+            return;
+        }
+        Block block = event.getBlock();
+        if (block.getType() != Material.WATER || eventManager.isSessionPlacedWater(block.getLocation())) {
+            return;
+        }
+        EventMap activeMap = eventManager.activeMap();
+        if (activeMap != null && activeMap.region() != null && !activeMap.region().contains(block.getLocation())) {
+            return;
+        }
+        event.setCancelled(true);
+        sendBlockedWarning(event.getPlayer(), "blocked-arena-water");
     }
 
     private boolean shouldBlockMapEdit(Player player, Location location) {

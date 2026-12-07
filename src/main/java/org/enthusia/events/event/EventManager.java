@@ -37,6 +37,7 @@ import org.enthusia.events.config.EventConfigService;
 import org.enthusia.events.kit.EventKitService;
 import org.enthusia.events.loot.LootTableService;
 import org.enthusia.events.reset.ArenaResetService;
+import org.enthusia.events.reset.SessionBlockTracker;
 import org.enthusia.events.scoreboard.EventScoreboardService;
 import org.enthusia.events.stats.EventStatsService;
 import org.enthusia.events.trophy.PodiumService;
@@ -400,6 +401,42 @@ public final class EventManager {
         if (arenaResetService != null) {
             arenaResetService.recordBlock(block);
         }
+    }
+
+    /**
+     * The session placement allowlist: in an ACTIVE session of an event type
+     * without its own block-editing rules, a participant may place cobwebs.
+     * The reset service remembers what was under each one and restores it
+     * when the session ends.
+     */
+    public boolean allowsSessionCobwebPlacement(Player player, Block block) {
+        EventSession current = session();
+        return current != null && current.phase() == EventPhase.ACTIVE
+                && current.participants().contains(player.getUniqueId())
+                && SessionBlockTracker.isAllowlistEventType(current.definition().type())
+                && block.getType() == Material.COBWEB;
+    }
+
+    /**
+     * The break half of the allowlist: a participant may break a cobweb only
+     * when this session placed it. Arena cobwebs and anything else stay
+     * protected.
+     */
+    public boolean allowsSessionCobwebBreak(Player player, Block block) {
+        EventSession current = session();
+        return current != null && current.phase() == EventPhase.ACTIVE
+                && current.participants().contains(player.getUniqueId())
+                && SessionBlockTracker.isAllowlistEventType(current.definition().type())
+                && block.getType() == Material.COBWEB
+                && isSessionPlacedCobweb(block.getLocation());
+    }
+
+    public boolean isSessionPlacedCobweb(Location location) {
+        return arenaResetService != null && arenaResetService.isSessionCobweb(location);
+    }
+
+    public boolean isSessionPlacedWater(Location location) {
+        return arenaResetService != null && arenaResetService.isSessionWater(location);
     }
 
     public void services(EventScoreboardService scoreboardService, ArenaResetService arenaResetService, PodiumService podiumService,
