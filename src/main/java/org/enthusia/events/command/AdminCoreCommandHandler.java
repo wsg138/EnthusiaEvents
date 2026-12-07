@@ -135,7 +135,9 @@ final class AdminCoreCommandHandler {
     }
 
     private boolean sendStatus(CommandSender sender, String[] args) {
-        plugin.messages().send(sender, "event-admin-status", Map.of("status", eventManager.adminStatusLine()));
+        for (String line : eventManager.adminStatusLines()) {
+            sender.sendMessage(line);
+        }
         return true;
     }
 
@@ -235,7 +237,14 @@ final class AdminCoreCommandHandler {
             String phase = eventManager.session() == null
                     ? "ended"
                     : PhaseNames.displayName(plugin.messages(), eventManager.session().phase());
-            plugin.messages().send(sender, "event-advanced", Map.of("phase", phase));
+            // Name the transition (audit F8): the players living through
+            // the abrupt phase change get the explanation too, not just
+            // the admin who ran the command.
+            String line = plugin.messages().format("event-advanced", Map.of("phase", phase));
+            eventManager.messageEventPlayers(line);
+            if (!(sender instanceof Player player) || !eventManager.isEventPlayer(player.getUniqueId())) {
+                sender.sendMessage(line);
+            }
         } else {
             plugin.messages().send(sender, "event-advance-failed");
         }

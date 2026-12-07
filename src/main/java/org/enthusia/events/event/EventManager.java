@@ -260,7 +260,7 @@ public final class EventManager {
         for (UUID uuid : session.invitedPlayers()) {
             Player player = Bukkit.getPlayer(uuid);
             if (player != null) {
-                plugin.messages().send(player, "private-event-invite", Map.of("event", definition.displayName()));
+                sendPrivateInvite(player, definition.displayName());
             }
         }
         return true;
@@ -271,8 +271,24 @@ public final class EventManager {
             return false;
         }
         session.invitedPlayers().add(player.getUniqueId());
-        plugin.messages().send(player, "private-event-invite", Map.of("event", session.definition().displayName()));
+        sendPrivateInvite(player, session.definition().displayName());
         return true;
+    }
+
+    /**
+     * A private invite is the one message where a click matters most — it
+     * is time-limited — so it goes out as a clickable component like the
+     * public join prompt, not as plain text telling the player to type a
+     * command (audit F9).
+     */
+    private void sendPrivateInvite(Player player, String eventName) {
+        var serializer = LegacyComponentSerializer.legacySection();
+        Component message = serializer.deserialize(plugin.messages().prefix())
+                .append(serializer.deserialize(plugin.messages().format("private-invite-lead", Map.of("event", eventName))))
+                .append(serializer.deserialize(plugin.messages().get("join-prompt-click"))
+                        .clickEvent(ClickEvent.runCommand("/event join")))
+                .append(serializer.deserialize(plugin.messages().get("private-invite-tail")));
+        player.sendMessage(message);
     }
 
     /** What this player would actually be charged for a manual start; 0 when the start is free for them. */
@@ -497,16 +513,57 @@ public final class EventManager {
                 && (session.phase() == EventPhase.JOIN || session.phase() == EventPhase.COUNTDOWN);
     }
 
-    public String adminStatusLine() {
-        String active = session == null
-                ? "none"
-                : session.definition().displayName() + " / " + PhaseNames.displayName(plugin.messages(), session.phase())
-                + (session.privateSession() ? " / private / invited " + session.invitedPlayers().size() : "");
-        String auto = plugin.getConfig().getBoolean("schedule.enabled", false) ? "enabled" : "disabled";
-        String disabled = disabledEvents().isEmpty()
-                ? "none"
-                : disabledEvents().stream().map(this::displayNameFor).collect(Collectors.joining(", "));
-        return "Active: " + active + " | Autostart: " + auto + " | Disabled: " + disabled;
+    /**
+     * The /ee status output as a small block of labelled lines (audit G4):
+     * one fact per line, display names and phase words instead of enums,
+     * with player counts and the time left in the current phase.
+     */
+    public List<String> adminStatusLines() {
+        List<String> lines = new ArrayList<>();
+        lines.add(plugin.messages().get("status-header"));
+        if (session == null) {
+            lines.add(plugin.messages().get("status-no-session"));
+        } else {
+            lines.add(plugin.messages().format("status-event", Map.of(
+                    "event", session.definition().displayName())));
+            lines.add(plugin.messages().format("status-phase", Map.of(
+                    "phase", PhaseNames.displayName(plugin.messages(), session.phase()))));
+            lines.add(plugin.messages().format("status-players", Map.of(
+                    "players", String.valueOf(session.participants().size()),
+                    "spectators", String.valueOf(session.spectators().size()))));
+            int secondsLeft = currentPhaseSecondsRemaining();
+            if (secondsLeft > 0) {
+                lines.add(plugin.messages().format("status-time-left", Map.of(
+                        "time", formatDuration(secondsLeft))));
+            }
+            lines.add(plugin.messages().format("status-visibility", Map.of(
+                    "visibility", plugin.messages().get(session.privateSession()
+                            ? "status-visibility-private" : "status-visibility-public"))));
+            if (session.privateSession()) {
+                lines.add(plugin.messages().format("status-invited", Map.of(
+                        "count", String.valueOf(session.invitedPlayers().size()))));
+            }
+        }
+        lines.add(plugin.messages().format("status-autostart", Map.of(
+                "state", plugin.getConfig().getBoolean("schedule.enabled", false) ? "enabled" : "disabled")));
+        lines.add(plugin.messages().format("status-disabled", Map.of(
+                "events", disabledEvents().isEmpty()
+                        ? plugin.messages().get("status-disabled-none")
+                        : disabledEvents().stream().map(this::displayNameFor).collect(Collectors.joining(", ")))));
+        return lines;
+    }
+
+    private int currentPhaseSecondsRemaining() {
+        if (session == null) {
+            return 0;
+        }
+        return switch (session.phase()) {
+            case VOTE -> Math.max(0, voteRemaining);
+            case JOIN, COUNTDOWN -> Math.max(0, countdownRemaining);
+            case PRESTART -> Math.max(0, preStartRemaining);
+            case ACTIVE -> (int) activeSecondsRemaining();
+            default -> 0;
+        };
     }
 
     public boolean join(Player player) {
@@ -1020,6 +1077,7 @@ public final class EventManager {
             boatRaceService.cleanupAll();
         }
         broadcastEventResult(session);
+        sendPersonalResults(session, rankedPlayers);
         Location trophyRoom = session.trophyRoom();
         if (trophyRoom != null) {
             for (UUID uuid : allEventPlayers()) {
@@ -1057,6 +1115,7 @@ public final class EventManager {
                 statsService.recordWin(winner, session.definition().type());
                 Player winnerPlayer = Bukkit.getPlayer(winner);
                 if (winnerPlayer != null) {
+                    playConfiguredSound(winnerPlayer, "sounds.event-win");
                     if (economy != null && victoryReward > 0.0D
                             && session.definition().type() != EventType.SPEEDBUILDERS) {
                         showTitle(winnerPlayer, "title-victory", "title-victory-subtitle-paid", Map.of(
@@ -1366,7 +1425,10 @@ public final class EventManager {
                 .orElse(session.definition().type());
         EventDefinition definition = registry.definition(winner);
         session.definition(definition == null ? session.definition() : definition);
-        announce(plugin.messages().format("vote-winner", Map.of("event", session.definition().displayName())));
+        // Say how close the vote was, not just who won (audit C10).
+        announce(plugin.messages().format("vote-winner", Map.of(
+                "event", session.definition().displayName(),
+                "votes", String.valueOf(session.votes().getOrDefault(winner, 0)))));
         for (Player online : Bukkit.getOnlinePlayers()) {
             showTitle(online, "title-vote-winner", "title-vote-winner-subtitle", Map.of(
                     "event", session.definition().displayName()
@@ -1593,12 +1655,10 @@ public final class EventManager {
         if (seconds > 3) {
             return;
         }
-        Sound sound = Sound.BLOCK_NOTE_BLOCK_PLING;
-        float pitch = 1.0F;
         for (UUID uuid : session.participants()) {
             Player player = Bukkit.getPlayer(uuid);
             if (player != null) {
-                player.playSound(player.getLocation(), sound, 0.9F, pitch);
+                playConfiguredSound(player, "sounds.countdown-tick");
             }
         }
     }
@@ -1860,7 +1920,7 @@ public final class EventManager {
         for (UUID uuid : session.participants()) {
             Player player = Bukkit.getPlayer(uuid);
             if (player != null) {
-                player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_BELL, 1.0F, 1.6F);
+                playConfiguredSound(player, "sounds.event-go");
             }
         }
     }
@@ -2233,10 +2293,60 @@ public final class EventManager {
             announce(plugin.messages().format("event-ended-no-winner", Map.of("event", finished.definition().displayName())));
             return;
         }
+        // Name the prize in the result line (audit C10); the segment is
+        // empty when the event pays nothing (no economy, Speedbuilders).
+        String prize = "";
+        if (economy != null && finished.definition().type() != EventType.SPEEDBUILDERS) {
+            double reward = eventConfigService.winnerReward(finished.definition().type(),
+                    plugin.getConfig().getDouble("economy.winner-reward", 100.0D));
+            if (reward > 0.0D) {
+                prize = " Prize: $" + MoneyFormat.format(reward) + ".";
+            }
+        }
         announce(plugin.messages().format("event-ended", Map.of(
                 "event", finished.definition().displayName(),
-                "winners", winnerNames(finished.finalRankings())
+                "winners", winnerNames(finished.finalRankings()),
+                "prize", prize
         )));
+    }
+
+    /**
+     * A personal result line for everyone who played (audit D6): winners
+     * already get the VICTORY title and the payment message, so this is
+     * for the rest — an exact placement when the final rankings are a
+     * full ordered list, and for team events the winning side's names.
+     * Players whose placement the rankings genuinely do not record
+     * (e.g. eliminated early in a last-player-standing event, where only
+     * the winner is ranked) get no line rather than a made-up one.
+     */
+    private void sendPersonalResults(EventSession finished, List<UUID> rankedPlayers) {
+        if (finished.privateSession() || rankedPlayers.isEmpty()) {
+            return;
+        }
+        boolean teamEvent = finished.definition().type() == EventType.CAPTURE_THE_FLAG
+                || finished.definition().type() == EventType.CAPTURE_PLAYERS
+                || finished.definition().type() == EventType.SPEEDBUILDERS;
+        Set<UUID> winners = teamEvent
+                ? Set.copyOf(rankedPlayers)
+                : Set.of(rankedPlayers.getFirst());
+        for (UUID uuid : allEventPlayers()) {
+            if (winners.contains(uuid)) {
+                continue;
+            }
+            Player player = Bukkit.getPlayer(uuid);
+            if (player == null) {
+                continue;
+            }
+            int index = rankedPlayers.indexOf(uuid);
+            if (!teamEvent && index > 0) {
+                plugin.messages().send(player, "event-result-placement", Map.of(
+                        "place", org.enthusia.events.util.Ordinal.of(index + 1),
+                        "total", String.valueOf(rankedPlayers.size())));
+            } else if (teamEvent) {
+                plugin.messages().send(player, "event-result-team-won", Map.of(
+                        "winners", winnerNames(rankedPlayers)));
+            }
+        }
     }
 
     private String winnerNames(List<UUID> rankings) {
@@ -2416,7 +2526,7 @@ public final class EventManager {
         // event — never the challenge-complete fanfare (audit D4).
         for (Player online : Bukkit.getOnlinePlayers()) {
             if (!isEventPlayer(online.getUniqueId())) {
-                online.playSound(online.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 0.4F, 1.0F);
+                playConfiguredSound(online, "sounds.join-prompt");
             }
         }
     }
@@ -3184,7 +3294,7 @@ public final class EventManager {
     }
 
     private Location configuredLocation(String path) {
-        return LocationCodec.decode(plugin.getConfig().getString(path, ""));
+        return LocationCodec.decodeConfig(plugin.getConfig(), path);
     }
 
     private void playConfiguredSound(Player player, String path) {
@@ -3205,8 +3315,8 @@ public final class EventManager {
     }
 
     private CuboidRegion configuredRegion(String path) {
-        Location pos1 = LocationCodec.decode(plugin.getConfig().getString(path + ".pos1", ""));
-        Location pos2 = LocationCodec.decode(plugin.getConfig().getString(path + ".pos2", ""));
+        Location pos1 = LocationCodec.decodeConfig(plugin.getConfig(), path + ".pos1");
+        Location pos2 = LocationCodec.decodeConfig(plugin.getConfig(), path + ".pos2");
         if (pos1 == null || pos2 == null) {
             return null;
         }

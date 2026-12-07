@@ -124,9 +124,18 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
     }
 
     private boolean leave(Player player) {
-        if (!eventManager.leave(player)) {
+        // Name the actual situation (audit F3): "no event is running" and
+        // "you're not in the running event" are different problems, and
+        // telling a player the first when the second is true is a lie.
+        if (eventManager.session() == null) {
             plugin.messages().send(player, "event-not-running");
+            return true;
         }
+        if (!eventManager.isEventPlayer(player.getUniqueId())) {
+            plugin.messages().send(player, "event-not-in-event");
+            return true;
+        }
+        eventManager.leave(player);
         return true;
     }
 

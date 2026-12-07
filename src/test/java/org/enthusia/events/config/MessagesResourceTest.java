@@ -69,7 +69,24 @@ class MessagesResourceTest {
             "kit-vote-more-kits", "kit-vote-page", "kit-vote-leading", "kit-vote-count",
             "admin-usage", "admin-usage-help",
             "setup-validation-header", "setup-validation-line",
-            "chat-event-question", "chat-event-halfway", "chat-event-expired", "chat-event-winner"
+            "chat-event-question", "chat-event-halfway", "chat-event-expired", "chat-event-winner",
+            // Polish batch 3 (MINOR tier)
+            "event-join-blocked-unrestored", "event-not-in-event", "event-restore-offline",
+            "vote-warning", "vote-winner", "countdown-tick", "event-ended", "event-advanced",
+            "private-invite-lead", "private-invite-tail",
+            "event-result-placement", "event-result-team-won",
+            "status-header", "status-no-session", "status-event", "status-phase",
+            "status-players", "status-invited", "status-time-left", "status-visibility",
+            "status-visibility-private", "status-visibility-public", "status-autostart",
+            "status-disabled", "status-disabled-none",
+            "actionbar-flag-needs-base", "actionbar-flag-contested", "actionbar-flag-returned",
+            "actionbar-flag-captured", "actionbar-label-returning-own-flag",
+            "actionbar-label-returning-team-flag", "actionbar-label-capturing-team-flag",
+            "actionbar-checkpoints-first", "actionbar-spawn-zone-block", "actionbar-spawn-zone-liquid",
+            "actionbar-team-chest-full", "actionbar-label-rescuing", "actionbar-respawning",
+            "actionbar-respawned",
+            "bedwars-shop-title", "bedwars-upgrades-title", "bedwars-shop-ladder-lore",
+            "bedwars-quickbuy-empty-name"
     );
 
     private static final List<String> REQUIRED_LISTS = List.of(
@@ -80,7 +97,9 @@ class MessagesResourceTest {
             "setup-lore-spectator", "setup-lore-checkpoint", "setup-lore-checkpoint-spawn",
             "setup-lore-finish", "setup-lore-chest", "setup-lore-generator", "setup-lore-point",
             "setup-lore-bed-point", "setup-lore-area-pos1", "setup-lore-area-pos2", "setup-lore-area",
-            "setup-lore-team", "setup-lore-page", "setup-lore-remove", "setup-lore-save", "setup-lore-cancel"
+            "setup-lore-team", "setup-lore-page", "setup-lore-remove", "setup-lore-save", "setup-lore-cancel",
+            // Polish batch 3 (MINOR tier)
+            "bedwars-quickbuy-empty-lore"
     );
 
     @TempDir
@@ -143,11 +162,41 @@ class MessagesResourceTest {
                 prefix: "&8[&6Events&8]&r "
                 vote-started: "{prefix}&6An event is starting soon."
                 manual-started: "{prefix}&eStarted a manual event vote."
+                event-admin-status: "{prefix}&e{status}"
+                private-event-invite: "{prefix}&6Private event invite: &f{event}&7. Use &f/event join&7 to join."
                 """);
         messages();
         String saved = java.nio.file.Files.readString(existing.toPath());
         assertFalse(saved.contains("vote-started:"), "dead key vote-started must be removed on upgrade");
         assertFalse(saved.contains("manual-started:"), "dead key manual-started must be removed on upgrade");
+        assertFalse(saved.contains("event-admin-status:"), "dead key event-admin-status must be removed on upgrade");
+        assertFalse(saved.contains("private-event-invite:"), "dead key private-event-invite must be removed on upgrade");
+    }
+
+    @Test
+    void batch3ChangedDefaultsAreMigratedOnUpgrade() throws Exception {
+        // Polish batch 3 changed these defaults; an upgraded install still
+        // holding the old wording must be moved to the new text.
+        File existing = new File(dataFolder.toFile(), "messages.yml");
+        java.nio.file.Files.writeString(existing.toPath(), """
+                prefix: "&8[&6Events&8]&r "
+                event-join-blocked-unrestored: "{prefix}&cYou have an unrestored event snapshot. Ask staff to run &f/ee emergencyrestore <player>&c before joining another event."
+                vote-winner: "{prefix}&6{event}&7 won the vote."
+                countdown-tick: "{prefix}&6{event}&7 starts in &f{time}&8 | &7Players joined: &f{players}"
+                event-ended: "{prefix}&6{event}&7 ended. Winner: &f{winners}&7."
+                event-advanced: "{prefix}&7The event has been advanced by an admin."
+                """);
+        Messages messages = messages();
+        assertFalse(messages.get("event-join-blocked-unrestored").contains("<player>"),
+                "C9: the literal <player> placeholder must be gone, got: " + messages.get("event-join-blocked-unrestored"));
+        assertTrue(messages.get("vote-winner").contains("{votes}"),
+                "C10: vote-winner must carry the vote count, got: " + messages.get("vote-winner"));
+        assertTrue(messages.get("countdown-tick").contains("{players}/{min}"),
+                "C10: countdown-tick must show players against the minimum, got: " + messages.get("countdown-tick"));
+        assertTrue(messages.get("event-ended").contains("{prize}"),
+                "C10: event-ended must carry the prize segment, got: " + messages.get("event-ended"));
+        assertTrue(messages.get("event-advanced").contains("{phase}"),
+                "F8: event-advanced must name the new phase, got: " + messages.get("event-advanced"));
     }
 
     @Test

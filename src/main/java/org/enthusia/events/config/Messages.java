@@ -105,9 +105,13 @@ public final class Messages {
     private void upgradeManagedMessages(YamlConfiguration defaults) {
         // Dead keys removed from the defaults (audit C5): they had no send
         // sites, so staff editing them changed nothing. Drop them from
-        // existing files too so the file stops lying.
+        // existing files too so the file stops lying. event-admin-status
+        // and private-event-invite joined the list in polish batch 3: the
+        // status output is a multi-line block now (G4) and private invites
+        // are sent as a clickable component built from other keys (F9).
         for (String deadKey : List.of("vote-started", "vote-starting-soon",
-                "join-countdown-started", "countdown-started", "manual-started")) {
+                "join-countdown-started", "countdown-started", "manual-started",
+                "event-admin-status", "private-event-invite")) {
             if (config.contains(deadKey)) {
                 config.set(deadKey, null);
             }
@@ -136,6 +140,17 @@ public final class Messages {
                 "{prefix}&cYou were eliminated: &f{reason}&c.");
         replaceIfOld(defaults, "setup-wizard-opened",
                 "{prefix}&aOpened setup wizard for &f{event}&a map &f{map}&a. Face the direction players should face, then click blocks.");
+        // Polish batch 3 (MINOR tier): defaults whose wording changed.
+        replaceIfOld(defaults, "event-join-blocked-unrestored",
+                "{prefix}&cYou have an unrestored event snapshot. Ask staff to run &f/ee emergencyrestore <player>&c before joining another event.");
+        replaceIfOld(defaults, "vote-winner",
+                "{prefix}&6{event}&7 won the vote.");
+        replaceIfOld(defaults, "countdown-tick",
+                "{prefix}&6{event}&7 starts in &f{time}&8 | &7Players joined: &f{players}");
+        replaceIfOld(defaults, "event-ended",
+                "{prefix}&6{event}&7 ended. Winner: &f{winners}&7.");
+        replaceIfOld(defaults, "event-advanced",
+                "{prefix}&7The event has been advanced by an admin.");
     }
 
     private void replaceIfOld(YamlConfiguration defaults, String key, String oldValue) {

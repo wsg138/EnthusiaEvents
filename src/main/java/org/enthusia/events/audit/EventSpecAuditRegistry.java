@@ -53,6 +53,45 @@ public final class EventSpecAuditRegistry {
         }
     }
 
+    /**
+     * One closing line for the boot log (audit G3): the warnings above say
+     * what is broken, this says how much is working, so an operator can
+     * judge the boot at a glance — "20/24 maps complete, 21 events
+     * available, 2 need setup (HOT_POTATO, SPLEEF)".
+     */
+    public void logStartupSummary() {
+        int totalMaps = 0;
+        int completeMaps = 0;
+        int availableEvents = 0;
+        List<String> needsSetup = new java.util.ArrayList<>();
+        for (EventType type : eventRegistry.all().stream().map(definition -> definition.type()).toList()) {
+            List<EventMap> maps = mapSetupService.mapsFor(type);
+            totalMaps += maps.size();
+            boolean usable = false;
+            for (EventMap map : maps) {
+                if (mapSetupService.validate(map).isEmpty()) {
+                    completeMaps++;
+                    usable = true;
+                }
+            }
+            if (usable) {
+                availableEvents++;
+            } else {
+                needsSetup.add(eventRegistry.definition(type) == null
+                        ? type.name() : eventRegistry.definition(type).displayName());
+            }
+        }
+        StringBuilder line = new StringBuilder("EnthusiaEvents ready: ")
+                .append(completeMaps).append('/').append(totalMaps).append(" maps complete, ")
+                .append(availableEvents).append(" events available");
+        if (!needsSetup.isEmpty()) {
+            line.append(", ").append(needsSetup.size()).append(" need setup (")
+                    .append(String.join(", ", needsSetup)).append(')');
+        }
+        line.append('.');
+        plugin.getLogger().info(line.toString());
+    }
+
     public EventSpec spec(EventType type) {
         return specs.get(type);
     }

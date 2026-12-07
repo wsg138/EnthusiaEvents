@@ -70,9 +70,19 @@ public final class RestoreConfirmGui {
             plugin.messages().send(admin, "restore-cancelled");
             return;
         }
-        Player target = Bukkit.getPlayer(UUID.fromString(targetRaw));
+        UUID targetId = UUID.fromString(targetRaw);
+        Player target = Bukkit.getPlayer(targetId);
         if (target == null) {
-            plugin.messages().send(admin, "event-no-snapshot");
+            // The player went offline between opening the GUI and clicking.
+            // That is not a missing snapshot (audit E7): if one is pending
+            // it stays pending and the join-restore applies it at login.
+            if (plugin.snapshots().hasUnrestoredSnapshot(targetId)) {
+                String name = Bukkit.getOfflinePlayer(targetId).getName();
+                plugin.messages().send(admin, "event-restore-offline",
+                        Map.of("player", name == null ? "That player" : name));
+            } else {
+                plugin.messages().send(admin, "event-no-snapshot");
+            }
             return;
         }
         plugin.messages().send(admin, "event-restore-started", Map.of("player", target.getName()));
