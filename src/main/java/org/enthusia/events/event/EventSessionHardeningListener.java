@@ -142,11 +142,26 @@ public final class EventSessionHardeningListener implements Listener {
         if (session == null || !session.participants().contains(event.getPlayer().getUniqueId())) {
             return;
         }
-        Location target = event.getBlock().getRelative(event.getBlockFace()).getLocation();
+        Location target = bucketPourTarget(event);
         if (isBedWarsSpawnProtected(plugin, session.selectedMap(), target)) {
             event.setCancelled(true);
             event.getPlayer().sendActionBar(plugin.messages().get("actionbar-spawn-zone-liquid"));
         }
+    }
+
+    /**
+     * The cell a bucket pour will actually land in. PlayerBucketEmptyEvent.getBlock()
+     * already returns that cell — Paper resolves it one step past the clicked block
+     * along the clicked face (proven live on Paper 26.2 by the session-placement
+     * work: a click on a block at y=130 produced a bucket block at y=131). This
+     * handler used to apply getRelative(face) to it, which overshoots one cell past
+     * the pour, so the spawn-protection check judged the wrong cell in both
+     * directions: a pour landing inside the zone could pass when the cell beyond
+     * it was outside, and a pour landing just outside could be refused when the
+     * cell beyond it was inside.
+     */
+    static Location bucketPourTarget(PlayerBucketEmptyEvent event) {
+        return event.getBlock().getLocation();
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
