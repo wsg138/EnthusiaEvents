@@ -28,6 +28,9 @@ public final class EventSession {
     private String starterName;
     private boolean startedByAdmin;
     private boolean privateSession;
+    private UUID paidStarterId;
+    private double paidStartAmount;
+    private boolean paidStartRefunded;
     private final Map<UUID, String> playerTeams = new LinkedHashMap<>();
     private final List<UUID> rankings = new ArrayList<>();
     private final Set<UUID> invitedPlayers = new LinkedHashSet<>();
@@ -105,6 +108,28 @@ public final class EventSession {
 
     public void adminStarted(boolean adminStarted) {
         this.startedByAdmin = adminStarted;
+    }
+
+    public UUID paidStarterId() {
+        return paidStarterId;
+    }
+
+    public double paidStartAmount() {
+        return paidStartAmount;
+    }
+
+    public boolean paidStartRefunded() {
+        return paidStartRefunded;
+    }
+
+    public void recordPaidStart(UUID starterId, double amount) {
+        this.paidStarterId = starterId;
+        this.paidStartAmount = amount;
+        this.paidStartRefunded = false;
+    }
+
+    public void markPaidStartRefunded() {
+        this.paidStartRefunded = true;
     }
 
     public boolean privateSession() {

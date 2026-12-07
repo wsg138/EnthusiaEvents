@@ -15,6 +15,7 @@ final class AdminCommandTabCompleter {
 
     private static final String LOOT_COMMAND = "loot";
     private static final List<String> ROOT_COMMANDS = List.of(
+            "help",
             "autostart", "disable", "enable", "enabled", "disabled", "status", "private", "invite",
             "forcestart", "simulatevote", "advance", "forcestop", "eventtp", "stop", "restore",
             "stuckcheck", "emergencyrestore", "remove", "reload", "retryrestores", "kit",
@@ -63,6 +64,7 @@ final class AdminCommandTabCompleter {
                     AdminCommandSupport.filter(args[1], eventTypes());
             case "invite", "restore", "stuckcheck", "emergencyrestore", "remove" -> onlinePlayers(args[1]);
             case "autostart" -> AdminCommandSupport.filter(args[1], List.of("on", "off", "status"));
+            case "help" -> AdminCommandSupport.filter(args[1], List.of("core", "session", "recovery", "maps", "setup", "kits"));
             case "kit" -> AdminCommandSupport.filter(args[1], List.of("save", "list", "select", "override"));
             case "recovery" -> AdminCommandSupport.filter(args[1], List.of("list", "inspect", "retry", "player", "preview", "reconcile", "confirm", "prune"));
             default -> List.of();

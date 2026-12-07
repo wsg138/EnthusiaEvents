@@ -32,12 +32,23 @@ public final class EventToolsCommands {
     }
     public boolean handle(CommandSender sender, String[] args) {
         if (args.length == 0 || !List.of("readiness", "loot", "trace", "resetarena", "preflight", "recovery").contains(args[0].toLowerCase(Locale.ROOT))) return false;
-        if (!sender.hasPermission("enthusia.events.admin")) { sender.sendMessage("No permission."); return true; }
+        if (!sender.hasPermission("enthusia.events.admin")) { plugin.messages().send(sender, "no-permission"); return true; }
         try {
             dispatch(sender, args);
-        } catch (IllegalArgumentException failure) { sender.sendMessage(failure.getMessage()); }
-        catch (IOException failure) { sender.sendMessage("Tool storage operation failed; retained files require inspection. See console."); plugin.getLogger().warning("Event tool storage failed: " + failure); }
+        } catch (IllegalArgumentException failure) { sendFailure(sender, failure); }
+        catch (IOException failure) { plugin.messages().send(sender, "tools-storage-failed"); plugin.getLogger().warning("Event tool storage failed: " + failure); }
         return true;
+    }
+    private void sendFailure(CommandSender sender, IllegalArgumentException failure) {
+        String message = failure.getMessage() == null ? "" : failure.getMessage();
+        if (message.startsWith("/")) {
+            plugin.messages().send(sender, "tools-usage", java.util.Map.of("usage", message));
+        } else if (message.startsWith("Invalid UUID string:")) {
+            plugin.messages().send(sender, "tools-invalid-uuid",
+                    java.util.Map.of("value", message.substring("Invalid UUID string:".length()).trim()));
+        } else {
+            plugin.messages().send(sender, "tools-error", java.util.Map.of("message", message));
+        }
     }
     private void dispatch(CommandSender sender, String[] args) throws IOException {
         switch (args[0].toLowerCase(Locale.ROOT)) {
@@ -54,7 +65,15 @@ public final class EventToolsCommands {
         if (manager.hasSession()) throw new IllegalArgumentException("Stop the event before retrying arena reset.");
         reset.reset();
         String failure = reset.failure();
-        sender.sendMessage("Arena reset pending blocks: " + reset.pendingBlocks() + "; failure: " + (failure == null ? "none" : failure));
+        if (reset.pendingBlocks() > 0) {
+            plugin.messages().send(sender, "tools-reset-pending",
+                    java.util.Map.of("pending", String.valueOf(reset.pendingBlocks())));
+        } else {
+            plugin.messages().send(sender, "tools-reset-done");
+        }
+        if (failure != null) {
+            plugin.messages().send(sender, "tools-reset-failure", java.util.Map.of("failure", failure));
+        }
     }
     private void readiness(CommandSender sender, String[] args) {
         if (args.length < EVENT_ARGUMENT_COUNT) throw new IllegalArgumentException("/ee readiness <EVENT>");
@@ -69,14 +88,17 @@ public final class EventToolsCommands {
         EventType type = EventType.parse(args[1]);
         var map = plugin.maps().find(type, args[2]).orElseThrow(() -> new IllegalArgumentException("Unknown map"));
         var findings = plugin.arenaPreflight().inspect(map);
-        sender.sendMessage("Preflight " + type + "/" + map.id() + " world=" + map.worldName() + ": "
-                + (ArenaPreflight.ready(findings) && !manager.isArenaResetting() ? "READY" : "BLOCKED/UNKNOWN"));
-        if (manager.isArenaResetting()) sender.sendMessage("Arena recovery/reset is outstanding; activation remains blocked.");
+        plugin.messages().send(sender, "tools-preflight-header", java.util.Map.of(
+                "event", type.name(),
+                "map", map.id(),
+                "state", ArenaPreflight.ready(findings) && !manager.isArenaResetting() ? "READY" : "BLOCKED"
+        ));
+        if (manager.isArenaResetting()) plugin.messages().send(sender, "tools-preflight-reset-outstanding");
         findings.stream().limit(FINDING_LIMIT).map(org.enthusia.events.domain.PreflightFinding::text).forEach(sender::sendMessage);
-        if (findings.size() > FINDING_LIMIT) sender.sendMessage("Additional findings omitted; repair listed blockers and inspect again.");
+        if (findings.size() > FINDING_LIMIT) plugin.messages().send(sender, "tools-preflight-more");
     }
     private void recovery(CommandSender sender, String[] args) throws IOException {
-        if (!sender.hasPermission("enthusia.events.recovery.inspect")) throw new IllegalArgumentException("No recovery inspection permission.");
+        if (!sender.hasPermission("enthusia.events.recovery.inspect")) { plugin.messages().send(sender, "tools-no-inspect-permission"); return; }
         if (args.length < EVENT_ARGUMENT_COUNT) throw recoveryUsage();
         switch (args[1].toLowerCase(Locale.ROOT)) {
             case "preview", "reconcile" -> recoveryPreview(sender, args);
@@ -101,13 +123,14 @@ public final class EventToolsCommands {
     }
     private void recoveryPrune(CommandSender sender, String[] args) throws IOException {
         requireTargetArgs(args);
-        if (!sender.hasPermission("enthusia.events.recovery.apply")) throw new IllegalArgumentException("No recovery apply permission");
+        if (!sender.hasPermission("enthusia.events.recovery.apply")) { plugin.messages().send(sender, "tools-no-apply-permission"); return; }
         plugin.snapshots().pruneHistory(UUID.fromString(args[2])).forEach(sender::sendMessage);
     }
     private void recoveryPlayer(CommandSender sender, String[] args) throws IOException {
         requireTargetArgs(args);
         UUID target = UUID.fromString(args[2]);
-        sender.sendMessage("Recovery state: " + plugin.snapshots().recoveryState(target));
+        plugin.messages().send(sender, "tools-recovery-state",
+                java.util.Map.of("state", plugin.snapshots().recoveryState(target)));
         plugin.snapshots().history(target).forEach(sender::sendMessage);
     }
     private static void requireTargetArgs(String[] args) {
@@ -122,7 +145,7 @@ public final class EventToolsCommands {
         }
     }
     private void recoveryRetry(CommandSender sender) {
-        if (!sender.hasPermission("enthusia.events.recovery.retry")) throw new IllegalArgumentException("No recovery retry permission.");
+        if (!sender.hasPermission("enthusia.events.recovery.retry")) { plugin.messages().send(sender, "tools-no-retry-permission"); return; }
         if (manager.hasSession()) throw new IllegalArgumentException("Stop the event before recovery retry.");
         if (reset.pendingBlocks() > 0) throw new IllegalArgumentException("Retry retained legacy blocks with /ee resetarena before durable recovery.");
         plugin.arenaRecovery().retry(); sender.sendMessage(plugin.arenaRecovery().status());
@@ -139,7 +162,8 @@ public final class EventToolsCommands {
         }
         if (manager.hasSession() || manager.isArenaResetting()) throw new IllegalArgumentException("Loot edits are blocked while an event or arena reset is in progress.");
         saveLoot(type, tier, args);
-        sender.sendMessage("Loot saved and reloaded. Use /ee loot " + type + " " + tier + " sample to inspect rolls.");
+        plugin.messages().send(sender, "tools-loot-saved", java.util.Map.of(
+                "event", type.name(), "tier", String.valueOf(tier)));
     }
     private void saveLoot(EventType type, int tier, String[] args) throws IOException {
         if (args[3].equalsIgnoreCase("edit") && args.length == EDIT_ARGUMENT_COUNT) {
@@ -151,7 +175,9 @@ public final class EventToolsCommands {
     private void trace(CommandSender sender, String[] args) {
         UUID id = args.length > 1 ? UUID.fromString(args[1]) : manager.session() == null ? null : manager.session().id();
         var lines = plugin.traceWriter().recent(id);
-        sender.sendMessage("Session trace " + (id == null ? "recent" : id) + "; file logs/sessions.log; dropped: " + plugin.traceWriter().dropped());
+        plugin.messages().send(sender, "tools-trace-header", java.util.Map.of(
+                "id", id == null ? "recent" : id.toString(),
+                "dropped", String.valueOf(plugin.traceWriter().dropped())));
         lines.stream().skip(Math.max(0, lines.size() - 12)).forEach(sender::sendMessage);
     }
 }

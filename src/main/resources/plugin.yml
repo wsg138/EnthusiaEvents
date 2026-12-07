@@ -9,7 +9,7 @@ softdepend: [Vault, PlaceholderAPI, floodgate, Geyser-Spigot, EnthusiaTeleport, 
 commands:
   event:
     description: Event commands.
-    usage: /event <join|leave|spectate|vote|start|stats|next|time|timer|browse|schedule|season|admin>
+    usage: /event <join|leave|spectate|vote|start|stats|next|time|timer|browse|schedule|season|help>
   ee:
     description: Admin event commands.
     usage: /ee <autostart|disable|enable|enabled|disabled|status|private|invite|forcestart|simulatevote|advance|forcestop|eventtp|stop|restore|stuckcheck|emergencyrestore|remove|reload|retryrestores|kit|resetconfigs|resetloot|map|setup|readiness|loot|trace|resetarena|preflight|recovery>

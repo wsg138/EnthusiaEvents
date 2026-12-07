@@ -4,6 +4,8 @@ import net.milkbowl.vault.economy.Economy;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Color;
@@ -39,6 +41,7 @@ import org.enthusia.events.stats.EventStatsService;
 import org.enthusia.events.trophy.PodiumService;
 import org.enthusia.events.util.ChunkPreloader;
 import org.enthusia.events.util.LocationCodec;
+import org.enthusia.events.util.MoneyFormat;
 import org.enthusia.events.util.TeleportService;
 
 import java.time.Duration;
@@ -180,14 +183,15 @@ public final class EventManager {
         if (choices.isEmpty()) {
             return false;
         }
-        if (initiator instanceof Player player && economy != null && !player.hasPermission("enthusia.events.start.free")) {
-            double cost = discountedRandom
-                    ? plugin.getConfig().getDouble("economy.random-start-cost", 750.0D)
-                    : plugin.getConfig().getDouble("economy.manual-start-cost", 150.0D);
-            if (!economy.has(player, cost)) {
-                return false;
+        double chargedCost = 0.0D;
+        if (initiator instanceof Player player) {
+            chargedCost = manualStartCost(player, discountedRandom);
+            if (chargedCost > 0.0D) {
+                if (!economy.has(player, chargedCost)) {
+                    return false;
+                }
+                economy.withdrawPlayer(player, chargedCost);
             }
-            economy.withdrawPlayer(player, cost);
         }
 
         EventDefinition definition = choices.getFirst();
@@ -196,6 +200,13 @@ public final class EventManager {
             runtimeScoreboardValues.clear();
             session = newSession(definition, EventPhase.JOIN);
             session.startedBy(player.getName());
+            if (chargedCost > 0.0D) {
+                session.recordPaidStart(player.getUniqueId(), chargedCost);
+                plugin.messages().send(player, "event-start-paid", Map.of(
+                        "amount", MoneyFormat.format(chargedCost),
+                        "event", definition.displayName()
+                ));
+            }
             session.waitingHub(configuredLocation("locations.waiting-hub"));
             session.trophyRoom(configuredLocation("locations.trophy-room"));
             selectMapForSession();
@@ -257,6 +268,36 @@ public final class EventManager {
         return true;
     }
 
+    /** What this player would actually be charged for a manual start; 0 when the start is free for them. */
+    public double manualStartCost(Player player, boolean discountedRandom) {
+        if (player == null || economy == null || player.hasPermission("enthusia.events.start.free")) {
+            return 0.0D;
+        }
+        return discountedRandom
+                ? plugin.getConfig().getDouble("economy.random-start-cost", 750.0D)
+                : plugin.getConfig().getDouble("economy.manual-start-cost", 150.0D);
+    }
+
+    /**
+     * Returns a paid start fee to the player who paid it, at most once per
+     * session. Used when the event they paid for never actually runs.
+     */
+    private void refundPaidStart(EventSession target) {
+        if (target == null || economy == null || target.paidStarterId() == null
+                || target.paidStartRefunded() || target.paidStartAmount() <= 0.0D) {
+            return;
+        }
+        target.markPaidStartRefunded();
+        OfflinePlayer starter = Bukkit.getOfflinePlayer(target.paidStarterId());
+        economy.depositPlayer(starter, target.paidStartAmount());
+        Player online = starter.getPlayer();
+        if (online != null) {
+            plugin.messages().send(online, "event-start-refunded", Map.of(
+                    "amount", MoneyFormat.format(target.paidStartAmount())
+            ));
+        }
+    }
+
     public String manualStartFailureReason(Player player, EventDefinition forced, boolean discountedRandom) {
         if (isArenaResetting()) return "the previous arena reset is pending; staff can retry it with /ee resetarena";
         if (session != null) {
@@ -272,11 +313,9 @@ public final class EventManager {
             return "no events with completed map setup are available";
         }
         if (player != null && economy != null && !player.hasPermission("enthusia.events.start.free")) {
-            double cost = discountedRandom
-                    ? plugin.getConfig().getDouble("economy.random-start-cost", 750.0D)
-                    : plugin.getConfig().getDouble("economy.manual-start-cost", 150.0D);
+            double cost = manualStartCost(player, discountedRandom);
             if (!economy.has(player, cost)) {
-                return "you need " + cost + " to start an event";
+                return "you need $" + MoneyFormat.format(cost) + " to start an event";
             }
         }
         return "start conditions were not met";
@@ -585,17 +624,60 @@ public final class EventManager {
             allowTeleport(player.getUniqueId());
             TeleportService.teleport(plugin, player, map.spectatorSpawn(), "eliminated spectator spawn");
         }
+        sendEliminationMessage(player, reason);
         if (session.definition().type() == EventType.BLOCK_PARTY) {
-            player.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.RED + "You were eliminated " + reason + ".");
             messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW + player.getName() + " was eliminated.");
-        } else if (!(session.definition().type() == EventType.BLOCK_PARTY && "stood on the wrong color".equalsIgnoreCase(reason))) {
-            plugin.messages().send(player, "event-eliminated", Map.of("reason", reason));
         }
         player.setGlowing(false);
         if (session.participants().isEmpty()) {
             scheduleEndActiveEvent(List.copyOf(session.finalRankings()), 60L);
         } else if (isLastPlayerStandingEvent(session.definition().type()) && session.participants().size() <= 1) {
             scheduleEndActiveEvent(List.copyOf(session.participants()), 60L);
+        }
+    }
+
+    /**
+     * Sends the elimination message for an internal reason code: the reason is
+     * mapped to a player sentence from messages.yml, and the moment also gets
+     * the ELIMINATED title so it does not scroll away in chat.
+     */
+    public void sendEliminationMessage(Player player, String reason) {
+        EliminationMessages.Resolution resolution = EliminationMessages.resolve(reason);
+        String phrase = plugin.messages().format(resolution.reasonKey(), resolution.placeholders());
+        plugin.messages().send(player, "event-eliminated", Map.of("reason", phrase));
+        showTitle(player, "title-eliminated", null, Map.of(), 200L,
+                LegacyComponentSerializer.legacySection().deserialize(phrase));
+    }
+
+    private void showTitle(Player player, String titleKey, String subtitleKey,
+                           Map<String, String> placeholders, long stayMillis) {
+        showTitle(player, titleKey, subtitleKey, placeholders, stayMillis, null);
+    }
+
+    private void showTitle(Player player, String titleKey, String subtitleKey,
+                           Map<String, String> placeholders, long stayMillis, Component subtitleOverride) {
+        Component title = LegacyComponentSerializer.legacySection()
+                .deserialize(plugin.messages().format(titleKey, placeholders));
+        Component subtitle = subtitleOverride != null
+                ? subtitleOverride
+                : subtitleKey == null
+                ? Component.empty()
+                : LegacyComponentSerializer.legacySection()
+                        .deserialize(plugin.messages().format(subtitleKey, placeholders));
+        player.showTitle(Title.title(title, subtitle,
+                Title.Times.times(Duration.ofMillis(250L), Duration.ofMillis(stayMillis), Duration.ofMillis(500L))));
+    }
+
+    private void showTitleToParticipants(String titleKey, String subtitleKey,
+                                         Map<String, String> placeholders, long stayMillis) {
+        if (session == null) {
+            return;
+        }
+        for (UUID uuid : session.participants()) {
+            Player player = Bukkit.getPlayer(uuid);
+            if (player != null) {
+                showTitle(player, titleKey, subtitleKey, placeholders, stayMillis);
+            }
         }
     }
 
@@ -887,8 +969,24 @@ public final class EventManager {
             Set<UUID> winners = session.definition().type() == EventType.CAPTURE_PLAYERS || session.definition().type() == EventType.SPEEDBUILDERS
                     ? Set.copyOf(rankedPlayers)
                     : Set.of(rankedPlayers.getFirst());
+            double victoryReward = eventConfigService.winnerReward(session.definition().type(),
+                    plugin.getConfig().getDouble("economy.winner-reward", 100.0D));
             for (UUID winner : winners) {
                 statsService.recordWin(winner, session.definition().type());
+                Player winnerPlayer = Bukkit.getPlayer(winner);
+                if (winnerPlayer != null) {
+                    if (economy != null && victoryReward > 0.0D
+                            && session.definition().type() != EventType.SPEEDBUILDERS) {
+                        showTitle(winnerPlayer, "title-victory", "title-victory-subtitle-paid", Map.of(
+                                "event", session.definition().displayName(),
+                                "amount", MoneyFormat.format(victoryReward)
+                        ), 3000L);
+                    } else {
+                        showTitle(winnerPlayer, "title-victory", "title-victory-subtitle", Map.of(
+                                "event", session.definition().displayName()
+                        ), 3000L);
+                    }
+                }
             }
             for (UUID uuid : session.participants()) {
                 if (!winners.contains(uuid)) {
@@ -935,6 +1033,9 @@ public final class EventManager {
         spawnLocked.clear();
         if (session != null) {
             boolean privateSession = session.privateSession();
+            if (session.phase() != EventPhase.ACTIVE && session.phase() != EventPhase.TROPHY) {
+                refundPaidStart(session);
+            }
             restoreAll(session.participants());
             restoreAll(session.spectators());
             resetRuntimeServices();
@@ -1148,6 +1249,11 @@ public final class EventManager {
         EventDefinition definition = registry.definition(winner);
         session.definition(definition == null ? session.definition() : definition);
         announce(plugin.messages().format("vote-winner", Map.of("event", session.definition().displayName())));
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            showTitle(online, "title-vote-winner", "title-vote-winner-subtitle", Map.of(
+                    "event", session.definition().displayName()
+            ), 2000L);
+        }
         voteCloseHandler.run();
         session.phase(EventPhase.JOIN);
         selectMapForSession();
@@ -1238,7 +1344,12 @@ public final class EventManager {
         }
         if (session.definition().type() == EventType.SPEEDBUILDERS && plugin.speedbuilders() != null) {
             var errors = plugin.speedbuilders().validate(session);
-            if (!errors.isEmpty()) { messageEventPlayers(String.join("; ", errors)); stop("Speedbuilders setup incomplete"); return false; }
+            if (!errors.isEmpty()) {
+                plugin.getLogger().warning("Speedbuilders activation blocked: " + String.join("; ", errors));
+                messageEventPlayers(plugin.messages().get("speedbuilders-setup-incomplete"));
+                stop("Speedbuilders setup incomplete");
+                return false;
+            }
         }
         if (plugin.arenaRecovery() != null && plugin.arenaRecovery().enabled(session.definition().type()) && !plugin.arenaRecovery().prepared(session)) {
             if (plugin.arenaRecovery().blocked()) return false;
@@ -1337,6 +1448,12 @@ public final class EventManager {
                         "event", session.definition().displayName(),
                         "seconds", String.valueOf(preStartRemaining)
                 )));
+                if (preStartRemaining <= 3) {
+                    showTitleToParticipants("title-countdown", "title-countdown-subtitle", Map.of(
+                            "seconds", String.valueOf(preStartRemaining),
+                            "event", session.definition().displayName()
+                    ), 1100L);
+                }
                 updateCountdownExperience(preStartRemaining, 5);
                 playPreStartCountdownSound(preStartRemaining);
                 preStartRemaining--;
@@ -1389,6 +1506,9 @@ public final class EventManager {
         if (plugin.seasonProgress() != null) plugin.seasonProgress().pin(session, session.participants());
         clearCountdownExperience();
         playGoSound();
+        showTitleToParticipants("title-go", "title-go-subtitle", Map.of(
+                "event", session.definition().displayName()
+        ), 1500L);
         playGlobalEventStartSound();
         if ((session.definition().type() == EventType.BOAT_RACE || session.definition().type() == EventType.PARKOUR
                 || session.definition().type() == EventType.HORSE_RACE)
@@ -1483,6 +1603,9 @@ public final class EventManager {
     private void cancelForNotEnoughPlayers() {
         if (session == null) {
             return;
+        }
+        if (plugin.getConfig().getBoolean("economy.insufficient-player-refund", true)) {
+            refundPaidStart(session);
         }
         announce(plugin.messages().format("event-cancelled-not-enough", Map.of(
                 "event", session.definition().displayName(),
@@ -1830,7 +1953,7 @@ public final class EventManager {
             economy.depositPlayer(offlinePlayer, reward);
             Player online = offlinePlayer.getPlayer();
             if (online != null) {
-                plugin.messages().send(online, "event-winner-paid", Map.of("amount", String.valueOf(reward)));
+                plugin.messages().send(online, "event-winner-paid", Map.of("amount", MoneyFormat.format(reward)));
             }
         }
     }
@@ -2105,7 +2228,7 @@ public final class EventManager {
         loser.getInventory().setArmorContents(null);
         loser.getInventory().setItemInOffHand(null);
         loser.setGameMode(GameMode.SPECTATOR);
-        plugin.messages().send(loser, "event-eliminated", Map.of("reason", reason));
+        sendEliminationMessage(loser, reason);
 
         Player winner = winnerId == null ? null : Bukkit.getPlayer(winnerId);
         if (winnerId != null && session.participants().contains(winnerId)) {
@@ -2236,7 +2359,7 @@ public final class EventManager {
         loser.getInventory().setArmorContents(null);
         loser.getInventory().setItemInOffHand(null);
         loser.setGameMode(GameMode.SPECTATOR);
-        plugin.messages().send(loser, "event-eliminated", Map.of("reason", reason));
+        sendEliminationMessage(loser, reason);
 
         boolean teammateAlive = losingTeam.stream()
                 .filter(uuid -> !uuid.equals(loser.getUniqueId()))

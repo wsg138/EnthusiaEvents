@@ -69,6 +69,29 @@ public final class Messages {
         sender.sendMessage(format(key, placeholders));
     }
 
+    public java.util.List<String> getList(String key) {
+        return formatList(key, Map.of());
+    }
+
+    public java.util.List<String> formatList(String key, Map<String, String> placeholders) {
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        for (String raw : config.getStringList(key)) {
+            String value = ChatColor.translateAlternateColorCodes('&',
+                    raw.replace("{prefix}", config.getString("prefix", "")));
+            for (Map.Entry<String, String> entry : placeholders.entrySet()) {
+                value = value.replace("{" + entry.getKey() + "}", entry.getValue());
+            }
+            lines.add(value);
+        }
+        return lines;
+    }
+
+    public void sendList(CommandSender sender, String key) {
+        for (String line : getList(key)) {
+            sender.sendMessage(line);
+        }
+    }
+
     private void upgradeManagedMessages(YamlConfiguration defaults) {
         replaceIfOld(defaults, "manual-event-started-by",
                 "{prefix}&e{event} has been started by &f{player}&e. Run &f/event join&e.");
@@ -98,6 +121,10 @@ public final class Messages {
                 "{prefix}&aYou won &f${amount}&a from the event.");
         replaceIfOld(defaults, "config-reset-done",
                 "{prefix}&aReset config.yml and messages.yml defaults. Map setup data was kept.");
+        replaceIfOld(defaults, "event-eliminated",
+                "{prefix}&cYou were eliminated: &f{reason}&c.");
+        replaceIfOld(defaults, "setup-wizard-opened",
+                "{prefix}&aOpened setup wizard for &f{event}&a map &f{map}&a. Face the direction players should face, then click blocks.");
     }
 
     private void replaceIfOld(YamlConfiguration defaults, String key, String oldValue) {

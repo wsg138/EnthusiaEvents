@@ -18,6 +18,7 @@ import org.enthusia.events.event.EventManager;
 import org.enthusia.events.event.EventPhase;
 import org.enthusia.events.event.EventSession;
 import org.enthusia.events.event.EventType;
+import org.enthusia.events.util.MoneyFormat;
 
 import java.util.List;
 import java.util.Map;
@@ -49,12 +50,13 @@ public final class EventVoteGui {
         }
         int size = Math.min(54, Math.max(27, (choices.size() + 8) / 9 * 9));
         Inventory inventory = Bukkit.createInventory(new StartHolder(), size, "Start Event");
+        double cost = eventManager.manualStartCost(player, false);
         int slot = 0;
         for (EventDefinition definition : choices) {
             if (slot >= inventory.getSize()) {
                 break;
             }
-            inventory.setItem(slot++, eventItem(definition, "Click to start this event."));
+            inventory.setItem(slot++, eventItem(definition, "Click to start this event.", cost));
         }
         player.openInventory(inventory);
     }
@@ -130,12 +132,17 @@ public final class EventVoteGui {
         return item;
     }
 
-    private ItemStack eventItem(EventDefinition definition, String action) {
+    private ItemStack eventItem(EventDefinition definition, String action, double cost) {
         ItemStack item = new ItemStack(definition.icon());
         ItemMeta meta = item.getItemMeta();
         meta.setDisplayName(ChatColor.YELLOW + definition.displayName());
+        String costLine = cost > 0.0D
+                ? ChatColor.GOLD + "Cost: " + ChatColor.WHITE + "$"
+                        + MoneyFormat.format(cost) + ChatColor.GOLD + " to start"
+                : ChatColor.GOLD + "Cost: " + ChatColor.WHITE + "Free" + ChatColor.GOLD + " for you";
         meta.setLore(List.of(
                 ChatColor.GRAY + definition.description(),
+                costLine,
                 ChatColor.GREEN + action
         ));
         meta.getPersistentDataContainer().set(eventTypeKey, PersistentDataType.STRING, definition.type().name());

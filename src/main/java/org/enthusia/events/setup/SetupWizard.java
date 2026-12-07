@@ -77,9 +77,10 @@ public final class SetupWizard {
         player.getInventory().setItemInOffHand(null);
         givePalette(player, eventType);
         mapSetupService.find(eventType, mapId).ifPresent(map -> markExistingSetup(player, map));
+        giveSessionTools(player);
         player.updateInventory();
         plugin.messages().send(player, "setup-wizard-opened", Map.of(
-                "event", eventType.name(),
+                "event", displayName(eventType),
                 "map", mapId
         ));
     }
@@ -88,10 +89,15 @@ public final class SetupWizard {
         sessions.put(player.getUniqueId(), session);
         selectedTeams.putIfAbsent(player.getUniqueId(), "1");
         plugin.messages().send(player, "setup-mode-started", Map.of(
-                "event", session.eventType().name(),
+                "event", displayName(session.eventType()),
                 "map", session.mapId(),
                 "mode", describe(session)
         ));
+    }
+
+    private String displayName(EventType eventType) {
+        var definition = plugin.eventRegistry().definition(eventType);
+        return definition == null ? eventType.name() : definition.displayName();
     }
 
     public boolean cancel(Player player) {
@@ -151,7 +157,9 @@ public final class SetupWizard {
                 || selection.get().tool() == SetupTool.CHECKPOINT
                 || selection.get().tool() == SetupTool.TEAM
                 || selection.get().tool() == SetupTool.PAGE
-                || selection.get().tool() == SetupTool.REMOVE);
+                || selection.get().tool() == SetupTool.REMOVE
+                || selection.get().tool() == SetupTool.SAVE
+                || selection.get().tool() == SetupTool.CANCEL);
     }
 
     public boolean usesRelativePlacementTarget(Player player) {
@@ -178,6 +186,18 @@ public final class SetupWizard {
             plugin.messages().send(player, "setup-tool-needed");
             return;
         }
+        if (selection.tool() == SetupTool.SAVE) {
+            if (saveAndClose(player)) {
+                plugin.messages().send(player, "setup-saved-finished");
+            }
+            return;
+        }
+        if (selection.tool() == SetupTool.CANCEL) {
+            if (cancel(player)) {
+                plugin.messages().send(player, "setup-cancelled");
+            }
+            return;
+        }
 
         Optional<EventMap> mapOptional = mapSetupService.find(session.eventType(), session.mapId());
         if (mapOptional.isEmpty()) {
@@ -185,6 +205,7 @@ public final class SetupWizard {
             return;
         }
         applySelection(player, mapOptional.get(), clickedBlock, selection);
+        refreshProgress(player);
     }
 
     public void handleAirClick(Player player) {
@@ -193,6 +214,18 @@ public final class SetupWizard {
             return;
         }
         Optional<ToolSelection> selection = selectionFromHeldItem(player);
+        if (selection.isPresent() && selection.get().tool() == SetupTool.SAVE) {
+            if (saveAndClose(player)) {
+                plugin.messages().send(player, "setup-saved-finished");
+            }
+            return;
+        }
+        if (selection.isPresent() && selection.get().tool() == SetupTool.CANCEL) {
+            if (cancel(player)) {
+                plugin.messages().send(player, "setup-cancelled");
+            }
+            return;
+        }
         if (selection.isEmpty() || (selection.get().tool() != SetupTool.POS1
                 && selection.get().tool() != SetupTool.POS2
                 && selection.get().tool() != SetupTool.SPECTATOR
@@ -226,6 +259,7 @@ public final class SetupWizard {
         }
         if (selection.get().tool() == SetupTool.REMOVE) {
             removeLatest(player, map);
+            refreshProgress(player);
             return;
         }
         Location playerBlock = player.getLocation().getBlock().getLocation();
@@ -235,6 +269,7 @@ public final class SetupWizard {
             mapSetupService.save();
             record(player, SetupAction.mapLocation(SetupTool.SPECTATOR, "spectator", previous, player.getLocation().clone(), player.getLocation().getBlock().getLocation()));
             plugin.messages().send(player, "setup-click-saved", Map.of("target", "spectator spawn"));
+            refreshProgress(player);
             return;
         }
         if (selection.get().tool() == SetupTool.AREA_POS1) {
@@ -251,6 +286,7 @@ public final class SetupWizard {
         }
         if (selection.get().tool() == SetupTool.AREA) {
             saveSpecialArea(player, map, areaId(player, selection.get().value()), null);
+            refreshProgress(player);
             return;
         }
         Location previous = selection.get().tool() == SetupTool.POS1
@@ -258,6 +294,7 @@ public final class SetupWizard {
                 : pos2Selections.get(player.getUniqueId());
         applyRegionPosition(player, map, playerBlock, selection.get().tool(), "your location");
         record(player, SetupAction.pos(selection.get().tool(), previous, playerBlock.clone(), playerBlock.clone()));
+        refreshProgress(player);
     }
 
     public void tickVisuals() {
@@ -594,6 +631,7 @@ public final class SetupWizard {
             }
         }
         player.getInventory().setItem(8, tool(Material.BARRIER, SetupTool.REMOVE, "", "Remove/Revert"));
+        giveSessionTools(player);
     }
 
     private void giveTeamSelectors(Player player) {
@@ -639,6 +677,7 @@ public final class SetupWizard {
             player.getInventory().setItem(7, tool(Material.ARROW, SetupTool.PAGE, "elytra-checkpoints", "Checkpoint Tools"));
         }
         player.getInventory().setItem(8, tool(Material.BARRIER, SetupTool.REMOVE, "", "Remove/Revert"));
+        giveSessionTools(player);
     }
 
     private void giveBedWarsPalette(Player player, String page) {
@@ -664,6 +703,87 @@ public final class SetupWizard {
             player.getInventory().setItem(7, tool(Material.RED_BED, SetupTool.PAGE, "bedwars-team", "Team Tools"));
         }
         player.getInventory().setItem(8, tool(Material.BARRIER, SetupTool.REMOVE, "", "Remove/Revert"));
+        giveSessionTools(player);
+    }
+
+    private static final int PROGRESS_SLOT = 18;
+    private static final int SAVE_SLOT = 25;
+    private static final int CANCEL_SLOT = 26;
+
+    private void giveSessionTools(Player player) {
+        if (!sessions.containsKey(player.getUniqueId())) {
+            return;
+        }
+        player.getInventory().setItem(SAVE_SLOT, tool(Material.EMERALD, SetupTool.SAVE, "", "Save Setup"));
+        player.getInventory().setItem(CANCEL_SLOT, tool(Material.REDSTONE_BLOCK, SetupTool.CANCEL, "", "Cancel Setup"));
+        refreshProgress(player);
+    }
+
+    private void refreshProgress(Player player) {
+        SetupSession session = sessions.get(player.getUniqueId());
+        if (session == null) {
+            return;
+        }
+        player.getInventory().setItem(PROGRESS_SLOT, progressItem(session));
+    }
+
+    private ItemStack progressItem(SetupSession session) {
+        ItemStack item = new ItemStack(Material.PAPER);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(plugin.messages().format("setup-progress-title", Map.of("map", session.mapId())));
+            List<String> lore = new ArrayList<>();
+            Optional<EventMap> map = mapSetupService.find(session.eventType(), session.mapId());
+            if (map.isPresent()) {
+                List<String> errors = mapSetupService.validate(map.get());
+                if (errors.isEmpty()) {
+                    lore.add(plugin.messages().get("setup-progress-complete"));
+                    lore.add(plugin.messages().get("setup-progress-complete-hint"));
+                } else {
+                    lore.add(plugin.messages().get("setup-progress-needed-header"));
+                    errors.stream().limit(10).forEach(error -> lore.add(
+                            plugin.messages().format("setup-progress-missing", Map.of("item", error))));
+                    List<String> set = progressSetLines(map.get());
+                    if (!set.isEmpty()) {
+                        lore.add(plugin.messages().get("setup-progress-set-header"));
+                        set.forEach(line -> lore.add(
+                                plugin.messages().format("setup-progress-set", Map.of("item", line))));
+                    }
+                }
+            }
+            meta.setLore(lore);
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private List<String> progressSetLines(EventMap map) {
+        List<String> set = new ArrayList<>();
+        if (map.region() != null) {
+            set.add("Region");
+        }
+        if (!map.spawns().isEmpty()) {
+            set.add(map.spawns().size() + " spawn point(s)");
+        }
+        if (map.spectatorSpawn() != null) {
+            set.add("Spectator spawn");
+        }
+        if (!map.checkpoints().isEmpty()) {
+            set.add(map.checkpoints().size() + " checkpoint/finish point(s)");
+        }
+        if (!map.points().isEmpty()) {
+            set.add(map.points().size() + " special point(s)");
+        }
+        if (!map.areas().isEmpty()) {
+            set.add(map.areas().size() + " special area(s)");
+        }
+        if (!map.chests().isEmpty()) {
+            set.add("Loot chests");
+        }
+        if (!map.generators().isEmpty()) {
+            set.add("Generators");
+        }
+        return set;
     }
 
     private void switchPalettePage(Player player, String value) {
@@ -700,12 +820,46 @@ public final class SetupWizard {
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
             meta.setDisplayName(ChatColor.YELLOW + name);
+            List<String> lore = loreFor(tool, value);
+            if (!lore.isEmpty()) {
+                meta.setLore(lore);
+            }
             PersistentDataContainer pdc = meta.getPersistentDataContainer();
             pdc.set(toolKey, PersistentDataType.STRING, tool.name());
             pdc.set(valueKey, PersistentDataType.STRING, value == null ? "" : value);
             item.setItemMeta(meta);
         }
         return item;
+    }
+
+    private List<String> loreFor(SetupTool tool, String value) {
+        String safeValue = value == null ? "" : value;
+        return switch (tool) {
+            case POS1 -> plugin.messages().getList("setup-lore-pos1");
+            case POS2 -> plugin.messages().getList("setup-lore-pos2");
+            case SPAWN -> plugin.messages().getList(
+                    "team-spawn".equalsIgnoreCase(safeValue) ? "setup-lore-team-spawn" : "setup-lore-spawn");
+            case SPECTATOR -> plugin.messages().getList("setup-lore-spectator");
+            case CHECKPOINT -> plugin.messages().getList("setup-lore-checkpoint");
+            case CHECKPOINT_SPAWN -> plugin.messages().getList("setup-lore-checkpoint-spawn");
+            case FINISH -> plugin.messages().getList("setup-lore-finish");
+            case CHEST -> plugin.messages().formatList("setup-lore-chest",
+                    Map.of("tier", safeValue.isBlank() ? "1" : safeValue));
+            case GENERATOR -> plugin.messages().formatList("setup-lore-generator",
+                    Map.of("type", friendlyKey(safeValue)));
+            case POINT -> plugin.messages().getList(
+                    safeValue.toLowerCase(Locale.ROOT).contains("bed") ? "setup-lore-bed-point" : "setup-lore-point");
+            case AREA_POS1 -> plugin.messages().getList("setup-lore-area-pos1");
+            case AREA_POS2 -> plugin.messages().getList("setup-lore-area-pos2");
+            case AREA -> plugin.messages().formatList("setup-lore-area",
+                    Map.of("area", friendlyKey(safeValue)));
+            case TEAM -> plugin.messages().getList("setup-lore-team");
+            case PAGE -> plugin.messages().getList("setup-lore-page");
+            case REMOVE -> plugin.messages().getList("setup-lore-remove");
+            case SAVE -> plugin.messages().getList("setup-lore-save");
+            case CANCEL -> plugin.messages().getList("setup-lore-cancel");
+            case CHECKPOINT_BLOCK -> List.of();
+        };
     }
 
     private void saveBedPoint(Player player, EventMap map, Block clickedBlock, String key) {
@@ -1522,6 +1676,8 @@ public final class SetupWizard {
                 case POS1 -> "region pos1";
                 case POS2 -> "region pos2";
                 case REMOVE -> "remove";
+                case SAVE -> "save setup";
+                case CANCEL -> "cancel setup";
             };
         }
     }

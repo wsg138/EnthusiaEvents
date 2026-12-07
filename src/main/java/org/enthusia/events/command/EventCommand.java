@@ -12,6 +12,7 @@ import org.enthusia.events.event.EventSession;
 import org.enthusia.events.event.EventType;
 import org.enthusia.events.gui.EventVoteGui;
 import org.enthusia.events.stats.EventStatsGuiService;
+import org.enthusia.events.util.MoneyFormat;
 
 import java.util.List;
 import java.util.Locale;
@@ -20,10 +21,14 @@ import java.util.Map;
 @SuppressWarnings("PMD.AvoidLiteralsInIfCondition")
 public final class EventCommand implements CommandExecutor, TabCompleter {
 
+    private static final long START_CONFIRM_WINDOW_MILLIS = 10_000L;
+
     private final EnthusiaEventsPlugin plugin;
     private final EventManager eventManager;
     private final EventStatsGuiService statsGuiService;
     private final EventVoteGui voteGui;
+    private final PendingStartConfirmations startConfirmations =
+            new PendingStartConfirmations(START_CONFIRM_WINDOW_MILLIS);
 
     public EventCommand(EnthusiaEventsPlugin plugin, EventManager eventManager,
                         EventStatsGuiService statsGuiService, EventVoteGui voteGui) {
@@ -40,7 +45,10 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (args.length == 0) {
-            sendActiveEvent(player);
+            if (eventManager.session() != null) {
+                sendActiveEvent(player);
+            }
+            sendHelp(player);
             return true;
         }
         return switch (args[0].toLowerCase(Locale.ROOT)) {
@@ -51,17 +59,29 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
             case "start" -> start(player, args);
             case "stats" -> openStats(player);
             case "season" -> season(player, args);
+            case "help" -> { sendHelp(player); yield true; }
             case "browse" -> { plugin.eventTools().browse(player); yield true; }
             case "schedule" -> { plugin.eventTools().schedule(player); yield true; }
             case "next", "time", "timer" -> sendNextEvent(player);
-            default -> false;
+            default -> {
+                plugin.messages().send(player, "event-unknown-command");
+                sendHelp(player);
+                yield true;
+            }
         };
+    }
+
+    private void sendHelp(Player player) {
+        plugin.messages().sendList(player, "help-player");
     }
 
     private boolean season(Player player, String[] args) {
         if (args.length == 3 && args[1].equalsIgnoreCase("equip")) {
             try { player.sendMessage(plugin.seasonProgress().equip(player.getUniqueId(), args[2])); }
-            catch (java.io.IOException | IllegalArgumentException failure) { player.sendMessage(failure.getMessage()); }
+            catch (java.io.IOException | IllegalArgumentException failure) {
+                plugin.getLogger().warning("Season action failed for " + player.getName() + ": " + failure.getMessage());
+                plugin.messages().send(player, "season-action-failed");
+            }
         } else plugin.seasonProgress().view(player.getUniqueId()).forEach(player::sendMessage);
         return true;
     }
@@ -123,6 +143,17 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
             plugin.messages().send(player, "invalid-event", Map.of("event", args[1]));
             return true;
         }
+        double cost = eventManager.manualStartCost(player, false);
+        if (cost > 0.0D && !startConfirmations.tryConfirm(
+                player.getUniqueId(), selected.type(), System.currentTimeMillis())) {
+            plugin.messages().send(player, "event-start-confirm", Map.of(
+                    "event", selected.displayName(),
+                    "amount", MoneyFormat.format(cost),
+                    "command", selected.type().name().toLowerCase(Locale.ROOT),
+                    "seconds", String.valueOf(START_CONFIRM_WINDOW_MILLIS / 1000L)
+            ));
+            return true;
+        }
         if (!eventManager.startManualVote(player, selected, false)) {
             sendStartFailure(player, selected);
         }
@@ -158,7 +189,7 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
         if (args.length == 1) {
             return AdminCommandSupport.filter(
                     args[0],
-                    List.of("join", "leave", "spectate", "vote", "start", "stats", "next", "time", "timer", "browse", "schedule", "season")
+                    List.of("join", "leave", "spectate", "vote", "start", "stats", "next", "time", "timer", "browse", "schedule", "season", "help")
             );
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("start")) {

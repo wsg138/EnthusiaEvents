@@ -16,7 +16,7 @@ import java.util.stream.Collectors;
 public final class UnifiedEventCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> PLAYER_SUBCOMMANDS = List.of(
-            "join", "leave", "spectate", "vote", "start", "stats", "next", "time", "timer", "browse", "schedule", "season"
+            "join", "leave", "spectate", "vote", "start", "stats", "next", "time", "timer", "browse", "schedule", "season", "help"
     );
     private static final List<String> ADMIN_SUBCOMMANDS = List.of(
             "autostart", "disable", "enable", "enabled", "disabled", "status", "private", "invite",
@@ -34,10 +34,32 @@ public final class UnifiedEventCommand implements CommandExecutor, TabCompleter 
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (args.length == 0 || isPlayerSubcommand(args[0])) {
+        boolean adminCommandUsed = command.getName().equalsIgnoreCase("ee");
+        if (args.length == 0) {
+            // Bare /ee is the admin command: it must land in the admin handler
+            // (which shows /ee help), not in the player handler.
+            return adminCommandUsed
+                    ? adminCommand.onCommand(sender, command, label, args)
+                    : eventCommand.onCommand(sender, command, label, args);
+        }
+        String first = args[0].toLowerCase(Locale.ROOT);
+        if (first.equals("help")) {
+            // Both commands have a help, so answer with the one that was typed.
+            return adminCommandUsed
+                    ? adminCommand.onCommand(sender, command, label, args)
+                    : eventCommand.onCommand(sender, command, label, args);
+        }
+        if (isPlayerSubcommand(first)) {
             return eventCommand.onCommand(sender, command, label, args);
         }
-        return adminCommand.onCommand(sender, command, label, args);
+        if (isAdminSubcommand(first)) {
+            return adminCommand.onCommand(sender, command, label, args);
+        }
+        // Unknown word: answer in the voice of the command that was typed, so
+        // /event bogus gets the player help and /ee bogus gets the admin one.
+        return adminCommandUsed
+                ? adminCommand.onCommand(sender, command, label, args)
+                : eventCommand.onCommand(sender, command, label, args);
     }
 
     @Override
