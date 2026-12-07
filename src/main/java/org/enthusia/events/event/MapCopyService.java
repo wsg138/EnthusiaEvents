@@ -389,9 +389,9 @@ public final class MapCopyService {
 
     private CopyRequest configuredAreaRequest(String label, String locationPath, String regionPath,
                                               String worldName, boolean archiveExistingWorld) {
-        Location anchor = LocationCodec.decode(plugin.getConfig().getString(locationPath, ""));
-        Location pos1 = LocationCodec.decode(plugin.getConfig().getString(regionPath + ".pos1", ""));
-        Location pos2 = LocationCodec.decode(plugin.getConfig().getString(regionPath + ".pos2", ""));
+        Location anchor = LocationCodec.decodeConfig(plugin.getConfig(), locationPath);
+        Location pos1 = LocationCodec.decodeConfig(plugin.getConfig(), regionPath + ".pos1");
+        Location pos2 = LocationCodec.decodeConfig(plugin.getConfig(), regionPath + ".pos2");
         if (anchor == null || pos1 == null || pos2 == null) {
             return null;
         }
@@ -403,9 +403,11 @@ public final class MapCopyService {
             return null;
         }
         return new CopyRequest(label, sanitizeWorldName(worldName), region, true, true, archiveExistingWorld, target -> {
-            plugin.getConfig().set(locationPath, LocationCodec.encode(reworld(anchor, target)));
-            plugin.getConfig().set(regionPath + ".pos1", LocationCodec.encode(reworld(pos1, target)));
-            plugin.getConfig().set(regionPath + ".pos2", LocationCodec.encode(reworld(pos2, target)));
+            // Config locations are stored as YAML maps (audit H2); region
+            // corners are saved without yaw/pitch, which mean nothing there.
+            LocationCodec.writeConfig(plugin.getConfig(), locationPath, reworld(anchor, target), true);
+            LocationCodec.writeConfig(plugin.getConfig(), regionPath + ".pos1", reworld(pos1, target), false);
+            LocationCodec.writeConfig(plugin.getConfig(), regionPath + ".pos2", reworld(pos2, target), false);
             plugin.saveConfig();
         });
     }

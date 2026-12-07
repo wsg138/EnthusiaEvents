@@ -30,21 +30,71 @@ schedule:
   start-block-window-minutes: 5
 
 locations:
-  # Serialised locations set in game (see /ee setup). Leave empty until set;
-  # empty podium spots are allowed - the podium simply shows fewer heads,
-  # and the plugin warns about it at startup.
-  waiting-hub: ""
+  # Locations are small maps: world/x/y/z, plus yaw/pitch where facing
+  # matters. Set them in game (see /ee setup) or by editing the numbers
+  # here - keep them rounded, three decimals is plenty. Region corners
+  # have no yaw/pitch: facing means nothing for a corner. An empty world
+  # means "not set". Empty podium spots are allowed - the podium simply
+  # shows fewer heads, and the plugin warns about it at startup. (Older
+  # comma-serialised strings still load and are rewritten to this form.)
+  waiting-hub:
+    world: ""
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    yaw: 0.0
+    pitch: 0.0
   waiting-hub-region:
-    pos1: ""
-    pos2: ""
-  trophy-room: ""
+    pos1:
+      world: ""
+      x: 0.0
+      y: 0.0
+      z: 0.0
+    pos2:
+      world: ""
+      x: 0.0
+      y: 0.0
+      z: 0.0
+  trophy-room:
+    world: ""
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    yaw: 0.0
+    pitch: 0.0
   trophy-room-region:
-    pos1: ""
-    pos2: ""
+    pos1:
+      world: ""
+      x: 0.0
+      y: 0.0
+      z: 0.0
+    pos2:
+      world: ""
+      x: 0.0
+      y: 0.0
+      z: 0.0
   podium:
-    first: ""
-    second: ""
-    third: ""
+    first:
+      world: ""
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      yaw: 0.0
+      pitch: 0.0
+    second:
+      world: ""
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      yaw: 0.0
+      pitch: 0.0
+    third:
+      world: ""
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      yaw: 0.0
+      pitch: 0.0
 
 restrictions:
   # Commands event participants may not use while in an event.
@@ -220,14 +270,36 @@ capture-players:
   rounds-to-win: 3
 
 sounds:
-  # Sounds players hear for small UI moments. Use a Bukkit sound name or a
-  # resource-pack namespaced sound (namespace:path). Give each moment its
-  # own sound - if two share one, players cannot tell them apart.
+  # Sounds players hear for the plugin's key moments. Use a Bukkit sound
+  # name or a resource-pack namespaced sound (namespace:path). Give each
+  # moment its own sound - if two share one, players cannot tell them
+  # apart, and a reward sting for a mundane action teaches players the
+  # sound means nothing.
   event-join:
-    sound: ENTITY_PLAYER_LEVELUP
-    volume: 0.7
-    pitch: 1.4
+    sound: ENTITY_ITEM_PICKUP
+    volume: 0.5
+    pitch: 1.2
   vote-cast:
     sound: UI_BUTTON_CLICK
     volume: 0.7
     pitch: 1.2
+  # The soft blip non-participants hear alongside the public join prompt.
+  join-prompt:
+    sound: BLOCK_NOTE_BLOCK_PLING
+    volume: 0.4
+    pitch: 1.0
+  # Final prestart countdown ticks (3, 2, 1) for participants.
+  countdown-tick:
+    sound: BLOCK_NOTE_BLOCK_PLING
+    volume: 0.9
+    pitch: 1.0
+  # The starting bell when an event goes live.
+  event-go:
+    sound: BLOCK_NOTE_BLOCK_BELL
+    volume: 1.0
+    pitch: 1.6
+  # The fanfare the winner hears as the event ends.
+  event-win:
+    sound: UI_TOAST_CHALLENGE_COMPLETE
+    volume: 0.8
+    pitch: 1.1

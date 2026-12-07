@@ -52,6 +52,13 @@ public final class ConfigUpdater {
             if (defaultValue instanceof ConfigurationSection defaultSection) {
                 ConfigurationSection targetSection = target.getConfigurationSection(key);
                 if (targetSection == null) {
+                    if (target.contains(key)) {
+                        // The install already stores a scalar here (e.g. a
+                        // legacy string location, audit H2). Never clobber a
+                        // stored value with an empty default section; the
+                        // owning code migrates or reads the scalar itself.
+                        continue;
+                    }
                     targetSection = target.createSection(key);
                     changed = true;
                 }

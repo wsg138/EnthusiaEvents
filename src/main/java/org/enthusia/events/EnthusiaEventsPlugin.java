@@ -101,6 +101,13 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         ConfigUpdater.mergeDefaults(this, "config.yml");
         ConfigUpdater.mergeDefaults(this, "messages.yml");
         reloadConfig();
+        // Heal legacy comma-string locations into YAML maps (audit H2) so
+        // staff hand-editing config.yml stop copying 17-digit floats.
+        int migratedLocations = org.enthusia.events.util.LocationCodec.migrateConfigLocations(getConfig());
+        if (migratedLocations > 0) {
+            saveConfig();
+            getLogger().info("Migrated " + migratedLocations + " config location(s) to the map format.");
+        }
         if (getConfig().getDouble("economy.manual-start-cost", 150.0D) == 1000.0D) {
             getConfig().set("economy.manual-start-cost", 150.0D);
             saveConfig();
@@ -208,6 +215,7 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         }
 
         specAuditRegistry.logStartupWarnings();
+        specAuditRegistry.logStartupSummary();
         warnIfPodiumUnconfigured();
         scoreboardService.start();
         chatEventService.start();
@@ -255,14 +263,12 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
      * at boot when a trophy room exists but podium spots do not (audit D5).
      */
     private void warnIfPodiumUnconfigured() {
-        String trophyRoom = getConfig().getString("locations.trophy-room", "");
-        if (trophyRoom == null || trophyRoom.isBlank()) {
+        if (org.enthusia.events.util.LocationCodec.decodeConfig(getConfig(), "locations.trophy-room") == null) {
             return;
         }
         java.util.List<String> missing = new java.util.ArrayList<>();
         for (String spot : java.util.List.of("first", "second", "third")) {
-            String value = getConfig().getString("locations.podium." + spot, "");
-            if (value == null || value.isBlank()) {
+            if (org.enthusia.events.util.LocationCodec.decodeConfig(getConfig(), "locations.podium." + spot) == null) {
                 missing.add(spot);
             }
         }
@@ -309,6 +315,7 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         mapSetupService.reload();
         seasonProgress = new org.enthusia.events.infrastructure.SeasonProgress(this);
         specAuditRegistry.logStartupWarnings();
+        specAuditRegistry.logStartupSummary();
         scheduler.restart();
         return true;
     }
