@@ -364,6 +364,15 @@ public final class MapSetupService {
         int removed = removeKeys(map.checkpoints(), key -> !key.startsWith("finish"));
         removed += clearNestedMap(map.checkpointBlocks());
         removed += removeKeys(map.points(), key -> key.startsWith("checkpoint-spawn-"));
+        // Race gameplay also reads checkpoints from areas: the generic race
+        // listener (reachedRaceArea), Boat Race and Elytra Race all treat
+        // checkpoint-*/ring-*/cp* areas as checkpoints, and Horse Race
+        // stores its checkpoints ONLY as checkpoint-* areas (F-T1). Those
+        // areas must clear too, or the "cleared" checkpoints stay live.
+        // isRaceCheckpointKey matches exactly those prefixes, so finishes
+        // (finish*), the release wall, Capture Players jail/capture/free
+        // zones and every other named area survive this clear.
+        removed += removeKeys(map.areas(), this::isRaceCheckpointKey);
         return removed;
     }
 
