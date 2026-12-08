@@ -29,9 +29,6 @@ import java.util.UUID;
  */
 public final class EventGameplaySafetyListener implements Listener {
 
-    private static final String BEDWARS_ITEM_SHOP_TITLE = "BedWars Item Shop";
-    private static final String BEDWARS_UPGRADE_SHOP_TITLE = "Upgrades & Traps";
-
     private final EnthusiaEventsPlugin plugin;
     private final EventManager eventManager;
 
@@ -82,7 +79,7 @@ public final class EventGameplaySafetyListener implements Listener {
             return;
         }
         event.setCancelled(true);
-        player.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.RED
+        player.sendMessage(plugin.messages().prefix() + ChatColor.RED
                 + "External storage is disabled while you are in an event.");
     }
 
@@ -148,7 +145,12 @@ public final class EventGameplaySafetyListener implements Listener {
             return true;
         }
 
-        if (BEDWARS_ITEM_SHOP_TITLE.equals(title) || BEDWARS_UPGRADE_SHOP_TITLE.equals(title)) {
+        // Compare against the configured shop titles, exactly as
+        // EventGameplayListener does: the rendered titles carry the colour
+        // codes from messages.yml, so a hardcoded plain-text comparison
+        // never matches and every shop open gets cancelled (FIX-8).
+        if (plugin.messages().get("bedwars-shop-title").equals(title)
+                || plugin.messages().get("bedwars-upgrades-title").equals(title)) {
             return true;
         }
 

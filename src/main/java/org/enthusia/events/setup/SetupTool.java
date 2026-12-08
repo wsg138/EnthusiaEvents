@@ -17,5 +17,7 @@ public enum SetupTool {
     AREA,
     TEAM,
     PAGE,
-    REMOVE
+    REMOVE,
+    SAVE,
+    CANCEL
 }

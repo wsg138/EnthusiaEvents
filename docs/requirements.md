@@ -42,6 +42,6 @@ The user requested all remaining source work and merging once verified. This lif
 
 Settings remain disabled and unconfigured by default. No live dates, prices, reward provider, server configuration or external grant policy is chosen.
 
-# Requirements
+## Exact theme sounds (PR #18)
 
 - REQ-SOUND-001: WHEN a configured sound is a valid namespaced resource-pack event THE SYSTEM SHALL play that exact event once at the existing trigger while preserving legacy sound names, gain, pitch, recipients, enablement and invalid-value fallback.

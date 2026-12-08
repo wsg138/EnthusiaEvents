@@ -202,7 +202,7 @@ public final class EventScoreboardService {
         for (String configuredLine : template) {
             String line = configuredLine
                     .replace("{event}", session.definition().displayName())
-                    .replace("{phase}", session.phase().name())
+                    .replace("{phase}", org.enthusia.events.event.PhaseNames.displayName(plugin.messages(), session.phase()))
                     .replace("{players}", String.valueOf(session.participants().size()))
                     .replace("{spectators}", String.valueOf(session.spectators().size()))
                     .replace("{teams}", teamEvent ? String.valueOf(teamCount) : "-")
@@ -232,6 +232,12 @@ public final class EventScoreboardService {
             } else {
                 lines.add(color(line));
             }
+        }
+        // Live kit-vote leader for Fight events (audit F7): the tally used
+        // to be invisible while voting, so the vote felt decorative.
+        String kitLeader = eventManager.runtimeScoreboardValue("kit-leader", "");
+        if (!kitLeader.isBlank() && !lines.isEmpty()) {
+            lines.add(Math.min(1, lines.size()), color("&7Kit leader: &f" + kitLeader));
         }
         return lines.stream().limit(14).toList();
     }

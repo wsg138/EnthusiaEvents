@@ -1,9 +1,12 @@
 package org.enthusia.events.event;
 
+import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.data.type.Bed;
 import org.enthusia.events.EnthusiaEventsPlugin;
 import org.enthusia.events.util.LocationCodec;
 
@@ -14,10 +17,12 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @SuppressWarnings({"PMD.UseConcurrentHashMap", "PMD.UnusedPrivateMethod"})
@@ -26,6 +31,14 @@ public final class MapSetupService {
     private final EnthusiaEventsPlugin plugin;
     private final File file;
     private final Map<EventType, Map<String, EventMap>> maps = new EnumMap<>(EventType.class);
+    /**
+     * Worlds that had no folder on disk when this service was constructed.
+     * Loading the map data resolves every stored location, which makes
+     * Bukkit CREATE any missing world as empty terrain — so the absence
+     * must be recorded before the first load, or it can never be seen
+     * again (FIX-4 second-check finding).
+     */
+    private final Set<String> missingWorlds = new HashSet<>();
 
     public MapSetupService(EnthusiaEventsPlugin plugin) {
         this.plugin = plugin;
@@ -36,7 +49,42 @@ public final class MapSetupService {
         this.file = new File(directory, "maps.yml");
         migrateLegacyMapsFile();
         ensureMapsFile();
+        detectMissingWorlds();
         load();
+    }
+
+    /** Records every world named in maps.yml that does not exist on disk yet. */
+    private void detectMissingWorlds() {
+        try {
+            YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
+            ConfigurationSection events = yaml.getConfigurationSection("events");
+            if (events == null) {
+                return;
+            }
+            for (String eventKey : events.getKeys(false)) {
+                ConfigurationSection eventSection = events.getConfigurationSection(eventKey);
+                if (eventSection == null) {
+                    continue;
+                }
+                for (String mapId : eventSection.getKeys(false)) {
+                    ConfigurationSection mapSection = eventSection.getConfigurationSection(mapId);
+                    if (mapSection == null) {
+                        continue;
+                    }
+                    String worldName = mapSection.getString("world");
+                    if (worldName != null && !worldName.isBlank() && !worldExistsOnDisk(worldName)) {
+                        missingWorlds.add(worldName.toLowerCase(Locale.ROOT));
+                        plugin.getLogger().warning("Map " + eventKey + "/" + mapId + " names world '"
+                                + worldName + "', which does not exist on the server; the map counts as"
+                                + " not set up until the real world folder is supplied and the server restarts.");
+                    }
+                }
+            }
+        } catch (RuntimeException ex) {
+            // Detection must never break startup; validation still has the
+            // live disk check for worlds created after boot.
+            plugin.getLogger().warning("Could not pre-check map worlds on disk: " + ex.getMessage());
+        }
     }
 
     public void reload() {
@@ -81,6 +129,14 @@ public final class MapSetupService {
         List<String> errors = new ArrayList<>();
         if (map.worldName() == null || map.worldName().isBlank()) {
             errors.add("world is not set");
+        } else if (missingWorlds.contains(map.worldName().toLowerCase(Locale.ROOT))
+                || !worldExistsOnDisk(map.worldName())) {
+            // A missing world folder must fail validation: starting the map
+            // would make Bukkit silently generate an empty world and drop
+            // players into it (FIX-4, the Runner finding). The boot-time
+            // record matters because loading the map data itself creates
+            // the empty world, after which the folder exists.
+            errors.add("world '" + map.worldName() + "' does not exist on the server");
         }
         if (map.region() == null) {
             errors.add("region is not set");
@@ -181,6 +237,49 @@ public final class MapSetupService {
         return errors;
     }
 
+    /**
+     * Whether the named world is loaded or has a folder on disk, in either
+     * the legacy container layout or the current Paper layout (dimensions
+     * under the main world folder). Fails open only when the server
+     * environment cannot be inspected at all, so validation never breaks
+     * on an exotic setup it cannot see.
+     */
+    static boolean worldExistsOnDisk(String worldName) {
+        try {
+            if (Bukkit.getWorld(worldName) != null) {
+                return true;
+            }
+            File container = Bukkit.getWorldContainer();
+            if (container == null) {
+                return true;
+            }
+            if (new File(container, worldName).isDirectory()) {
+                return true;
+            }
+            List<World> worlds = Bukkit.getWorlds();
+            if (worlds != null && !worlds.isEmpty()) {
+                // Current Paper layout: plugin worlds live under the level
+                // folder's dimensions directory. The level folder is the
+                // container child named after the main world — NOT
+                // getWorldFolder(), which on Paper 26.x points inside the
+                // dimensions tree itself (…/dimensions/minecraft/overworld).
+                String dimensionPath = "dimensions" + File.separator + "minecraft"
+                        + File.separator + worldName.toLowerCase(Locale.ROOT);
+                File levelFolder = new File(container, worlds.get(0).getName());
+                if (new File(levelFolder, dimensionPath).isDirectory()) {
+                    return true;
+                }
+                File mainFolder = worlds.get(0).getWorldFolder();
+                if (mainFolder != null && new File(mainFolder, dimensionPath).isDirectory()) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException ex) {
+            return true;
+        }
+    }
+
     public Optional<EventMap> firstUsableMap(EventType eventType) {
         return mapsFor(eventType).stream().findFirst();
     }
@@ -265,6 +364,15 @@ public final class MapSetupService {
         int removed = removeKeys(map.checkpoints(), key -> !key.startsWith("finish"));
         removed += clearNestedMap(map.checkpointBlocks());
         removed += removeKeys(map.points(), key -> key.startsWith("checkpoint-spawn-"));
+        // Race gameplay also reads checkpoints from areas: the generic race
+        // listener (reachedRaceArea), Boat Race and Elytra Race all treat
+        // checkpoint-*/ring-*/cp* areas as checkpoints, and Horse Race
+        // stores its checkpoints ONLY as checkpoint-* areas (F-T1). Those
+        // areas must clear too, or the "cleared" checkpoints stay live.
+        // isRaceCheckpointKey matches exactly those prefixes, so finishes
+        // (finish*), the release wall, Capture Players jail/capture/free
+        // zones and every other named area survive this clear.
+        removed += removeKeys(map.areas(), this::isRaceCheckpointKey);
         return removed;
     }
 
@@ -453,6 +561,7 @@ public final class MapSetupService {
         if (events == null) {
             return;
         }
+        int migratedBeds = 0;
         for (String eventKey : events.getKeys(false)) {
             EventType type = EventType.parse(eventKey);
             ConfigurationSection eventSection = events.getConfigurationSection(eventKey);
@@ -485,12 +594,18 @@ public final class MapSetupService {
                 loadCheckpointBlocks(mapSection.getConfigurationSection("checkpoint-blocks"), map);
                 loadLocations(mapSection.getConfigurationSection("points"), map.points());
                 loadStrings(mapSection.getConfigurationSection("point-block-data"), map.pointBlockData());
+                migratedBeds += migrateLegacyBedPoints(map);
                 removeLegacyBedPoints(map);
                 loadAreas(mapSection.getConfigurationSection("areas"), map);
                 loadChestLocations(mapSection.getConfigurationSection("chests"), map);
                 loadGeneratorLocations(mapSection.getConfigurationSection("generators"), map);
                 eventMaps.put(mapId.toLowerCase(Locale.ROOT), map);
             }
+        }
+        if (migratedBeds > 0) {
+            plugin.getLogger().info("Migrated " + migratedBeds + " legacy BedWars bed marker(s) to placed-bed data."
+                    + " Saving maps/maps.yml so the migration does not run again.");
+            save();
         }
     }
 
@@ -513,6 +628,78 @@ public final class MapSetupService {
                 target.put(key.toLowerCase(Locale.ROOT), value);
             }
         }
+    }
+
+    /**
+     * Legacy BedWars maps store bed points as bare markers with no block data, while the current
+     * model rebuilds each bed from its stored {@code pointBlockData} before a match. When exactly
+     * one placed bed is found at or immediately below/around a legacy marker, the marker is
+     * converted in place to that bed's foot block and serialized data. Markers with no bed or
+     * several candidate beds nearby are left for {@link #removeLegacyBedPoints(EventMap)} to clear.
+     *
+     * @return how many bed points were migrated
+     */
+    private int migrateLegacyBedPoints(EventMap map) {
+        if (map.eventType() != EventType.BEDWARS) {
+            return 0;
+        }
+        List<String> legacyKeys = map.points().keySet().stream()
+                .filter(key -> key.toLowerCase(Locale.ROOT).startsWith("bed-"))
+                .filter(key -> !map.pointBlockData().containsKey(key.toLowerCase(Locale.ROOT)))
+                .toList();
+        int migrated = 0;
+        for (String key : legacyKeys) {
+            if (migrateLegacyBedPoint(map, key)) {
+                migrated++;
+            }
+        }
+        return migrated;
+    }
+
+    private boolean migrateLegacyBedPoint(EventMap map, String key) {
+        Location marker = map.points().get(key);
+        if (marker == null || marker.getWorld() == null) {
+            return false;
+        }
+        World world = marker.getWorld();
+        Set<String> footprints = new HashSet<>();
+        Block uniqueFoot = null;
+        Bed uniqueFootData = null;
+        for (int dy = 0; dy >= -2; dy--) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    Block block = world.getBlockAt(
+                            marker.getBlockX() + dx, marker.getBlockY() + dy, marker.getBlockZ() + dz);
+                    if (!(block.getBlockData() instanceof Bed bed)) {
+                        continue;
+                    }
+                    Block footBlock = bed.getPart() == Bed.Part.FOOT
+                            ? block
+                            : block.getRelative(bed.getFacing().getOppositeFace());
+                    if (!(footBlock.getBlockData() instanceof Bed footData)) {
+                        continue;
+                    }
+                    String footprint = footBlock.getX() + "," + footBlock.getY() + "," + footBlock.getZ();
+                    if (footprints.add(footprint)) {
+                        uniqueFoot = footBlock;
+                        uniqueFootData = footData;
+                    }
+                }
+            }
+        }
+        if (footprints.size() != 1 || uniqueFoot == null || uniqueFootData == null) {
+            return false;
+        }
+        Location stored = uniqueFoot.getLocation().clone();
+        stored.setYaw(marker.getYaw());
+        stored.setPitch(marker.getPitch());
+        map.points().put(key, stored);
+        map.pointBlockData().put(key.toLowerCase(Locale.ROOT), uniqueFootData.getAsString());
+        plugin.getLogger().info("Migrated legacy BedWars bed marker " + key + " on map " + map.id()
+                + " to the placed bed at " + uniqueFoot.getX() + "," + uniqueFoot.getY() + "," + uniqueFoot.getZ()
+                + " (" + uniqueFoot.getType().name().toLowerCase(Locale.ROOT)
+                + ", facing " + uniqueFootData.getFacing().name().toLowerCase(Locale.ROOT) + ").");
+        return true;
     }
 
     private void removeLegacyBedPoints(EventMap map) {

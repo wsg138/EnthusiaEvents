@@ -28,9 +28,14 @@ public final class EventSession {
     private String starterName;
     private boolean startedByAdmin;
     private boolean privateSession;
+    private UUID paidStarterId;
+    private double paidStartAmount;
+    private boolean paidStartRefunded;
     private final Map<UUID, String> playerTeams = new LinkedHashMap<>();
     private final List<UUID> rankings = new ArrayList<>();
     private final Set<UUID> invitedPlayers = new LinkedHashSet<>();
+    private int startingPlayerCount;
+    private final Map<UUID, Integer> placements = new LinkedHashMap<>();
 
     public EventSession(EventDefinition definition, EventPhase phase) {
         this.currentDefinition = definition;
@@ -107,6 +112,28 @@ public final class EventSession {
         this.startedByAdmin = adminStarted;
     }
 
+    public UUID paidStarterId() {
+        return paidStarterId;
+    }
+
+    public double paidStartAmount() {
+        return paidStartAmount;
+    }
+
+    public boolean paidStartRefunded() {
+        return paidStartRefunded;
+    }
+
+    public void recordPaidStart(UUID starterId, double amount) {
+        this.paidStarterId = starterId;
+        this.paidStartAmount = amount;
+        this.paidStartRefunded = false;
+    }
+
+    public void markPaidStartRefunded() {
+        this.paidStartRefunded = true;
+    }
+
     public boolean privateSession() {
         return privateSession;
     }
@@ -125,5 +152,50 @@ public final class EventSession {
 
     public List<UUID> finalRankings() {
         return rankings;
+    }
+
+    /** How many players the event started with (captured as it goes live). */
+    public int startingPlayerCount() {
+        return startingPlayerCount;
+    }
+
+    public void startingPlayerCount(int count) {
+        this.startingPlayerCount = count;
+    }
+
+    /**
+     * Record a player's final placement at the moment they are
+     * eliminated: with {@code playersRemaining} players still in after
+     * the elimination, the player who just fell placed one behind them.
+     * First record wins — a player is eliminated once.
+     */
+    public void recordPlacement(UUID uuid, int playersRemaining) {
+        placements.putIfAbsent(uuid, playersRemaining + 1);
+    }
+
+    public Map<UUID, Integer> placements() {
+        return placements;
+    }
+
+    /**
+     * The 1-based placement to show a non-winner (audit D6): the recorded
+     * elimination placement when there is one, otherwise the player's
+     * position in a full ordered ranking (race finishers, score-ranked
+     * events). -1 when neither knows — the player gets no placement line
+     * rather than a made-up one.
+     */
+    public int placementFor(UUID uuid, List<UUID> rankedPlayers) {
+        Integer recorded = placements.get(uuid);
+        if (recorded != null) {
+            return recorded;
+        }
+        int index = rankedPlayers.indexOf(uuid);
+        return index > 0 ? index + 1 : -1;
+    }
+
+    /** The field size a placement is "of": never smaller than the placement itself. */
+    public int placementTotal(UUID uuid, List<UUID> rankedPlayers) {
+        int placement = placementFor(uuid, rankedPlayers);
+        return Math.max(Math.max(startingPlayerCount, rankedPlayers.size()), Math.max(placement, 0));
     }
 }

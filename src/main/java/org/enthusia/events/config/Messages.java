@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 public final class Messages {
@@ -53,6 +54,15 @@ public final class Messages {
         return ChatColor.translateAlternateColorCodes('&', raw.replace("{prefix}", config.getString("prefix", "")));
     }
 
+    /**
+     * The one configured chat prefix, colour-translated. Every broadcast in
+     * the plugin uses this (or a message key containing {prefix}); no code
+     * may hardcode its own "[Events]" variant.
+     */
+    public String prefix() {
+        return ChatColor.translateAlternateColorCodes('&', config.getString("prefix", ""));
+    }
+
     public void send(CommandSender sender, String key) {
         sender.sendMessage(get(key));
     }
@@ -69,19 +79,47 @@ public final class Messages {
         sender.sendMessage(format(key, placeholders));
     }
 
+    public java.util.List<String> getList(String key) {
+        return formatList(key, Map.of());
+    }
+
+    public java.util.List<String> formatList(String key, Map<String, String> placeholders) {
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        for (String raw : config.getStringList(key)) {
+            String value = ChatColor.translateAlternateColorCodes('&',
+                    raw.replace("{prefix}", config.getString("prefix", "")));
+            for (Map.Entry<String, String> entry : placeholders.entrySet()) {
+                value = value.replace("{" + entry.getKey() + "}", entry.getValue());
+            }
+            lines.add(value);
+        }
+        return lines;
+    }
+
+    public void sendList(CommandSender sender, String key) {
+        for (String line : getList(key)) {
+            sender.sendMessage(line);
+        }
+    }
+
     private void upgradeManagedMessages(YamlConfiguration defaults) {
+        // Dead keys removed from the defaults (audit C5): they had no send
+        // sites, so staff editing them changed nothing. Drop them from
+        // existing files too so the file stops lying. event-admin-status
+        // and private-event-invite joined the list in polish batch 3: the
+        // status output is a multi-line block now (G4) and private invites
+        // are sent as a clickable component built from other keys (F9).
+        for (String deadKey : List.of("vote-started", "vote-starting-soon",
+                "join-countdown-started", "countdown-started", "manual-started",
+                "event-admin-status", "private-event-invite")) {
+            if (config.contains(deadKey)) {
+                config.set(deadKey, null);
+            }
+        }
         replaceIfOld(defaults, "manual-event-started-by",
                 "{prefix}&e{event} has been started by &f{player}&e. Run &f/event join&e.");
         replaceIfOld(defaults, "manual-event-started-by",
                 "{prefix}&6{event}&7 was started by &f{player}&7.");
-        replaceIfOld(defaults, "join-countdown-started",
-                "{prefix}&e{event} join phase started. Run &f/event join&e. Starts in &f{seconds}&e seconds, minimum players: &f{min}&e.");
-        replaceIfOld(defaults, "join-countdown-started",
-                "{prefix}&6{event}&7 is open. &f{players}&7 players joined. Starts in &f{seconds}s&7.");
-        replaceIfOld(defaults, "vote-started",
-                "{prefix}&6Event vote started. &7Use &f/event vote&7 to choose what plays next.");
-        replaceIfOld(defaults, "vote-starting-soon",
-                "{prefix}&6An event is starting soon. &7Use &f/event vote&7 to pick the event.");
         replaceIfOld(defaults, "countdown-tick",
                 "{prefix}&e{event} starting in &f{seconds}&e seconds. Players: &f{players}/{min}&e.");
         replaceIfOld(defaults, "countdown-tick",
@@ -98,6 +136,36 @@ public final class Messages {
                 "{prefix}&aYou won &f${amount}&a from the event.");
         replaceIfOld(defaults, "config-reset-done",
                 "{prefix}&aReset config.yml and messages.yml defaults. Map setup data was kept.");
+        replaceIfOld(defaults, "event-eliminated",
+                "{prefix}&cYou were eliminated: &f{reason}&c.");
+        replaceIfOld(defaults, "setup-wizard-opened",
+                "{prefix}&aOpened setup wizard for &f{event}&a map &f{map}&a. Face the direction players should face, then click blocks.");
+        // Polish batch 3 (MINOR tier): defaults whose wording changed.
+        replaceIfOld(defaults, "event-join-blocked-unrestored",
+                "{prefix}&cYou have an unrestored event snapshot. Ask staff to run &f/ee emergencyrestore <player>&c before joining another event.");
+        replaceIfOld(defaults, "vote-winner",
+                "{prefix}&6{event}&7 won the vote.");
+        replaceIfOld(defaults, "countdown-tick",
+                "{prefix}&6{event}&7 starts in &f{time}&8 | &7Players joined: &f{players}");
+        replaceIfOld(defaults, "event-ended",
+                "{prefix}&6{event}&7 ended. Winner: &f{winners}&7.");
+        replaceIfOld(defaults, "event-advanced",
+                "{prefix}&7The event has been advanced by an admin.");
+        // Batch 3's first wording read "Click to join to join this private
+        // event." - migrate anyone who picked it up during the batch.
+        replaceIfOld(defaults, "private-invite-tail",
+                "&7 to join this private event.");
+        // Fix batch (Dec 2026): start-failure reasons are full sentences
+        // that end with their own period, so the templates no longer add
+        // a second one ("...already running..").
+        replaceIfOld(defaults, "event-start-failed",
+                "{prefix}&cCould not start event: &f{reason}&c.");
+        replaceIfOld(defaults, "force-start-failed",
+                "{prefix}&cCould not start that event: &f{reason}&c.");
+        // Fix batch (Dec 2026): recovery isolation does not clear on its
+        // own; only a staff member can release the player (FIX-5).
+        replaceIfOld(defaults, "recovery-isolation-blocked",
+                "{prefix}&cYour inventory is being checked by staff after an event restore problem. Hang tight - this clears on its own, or ask a staff member for help.");
     }
 
     private void replaceIfOld(YamlConfiguration defaults, String key, String oldValue) {

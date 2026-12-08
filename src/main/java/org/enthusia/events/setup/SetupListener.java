@@ -8,6 +8,8 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 
 public final class SetupListener implements Listener {
@@ -16,6 +18,18 @@ public final class SetupListener implements Listener {
 
     public SetupListener(SetupWizard setupWizard) {
         this.setupWizard = setupWizard;
+    }
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        // A setup snapshot that survived a restart is returned on join (FIX-3).
+        setupWizard.restorePersistedSnapshotOnJoin(event.getPlayer());
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        // A disconnect mid-setup must not leave marker blocks behind (D-A1).
+        setupWizard.handleQuit(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)

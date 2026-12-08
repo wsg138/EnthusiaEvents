@@ -3,6 +3,7 @@ package org.enthusia.events.command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.enthusia.events.EnthusiaEventsPlugin;
+import org.enthusia.events.event.EventMap;
 import org.enthusia.events.event.EventType;
 import org.enthusia.events.event.MapSetupService;
 import org.enthusia.events.setup.SetupSession;
@@ -36,7 +37,8 @@ final class AdminSetupCommandHandler {
             return save(player);
         }
         if (args.length < 3) {
-            sender.sendMessage("/ee setup <EVENT> <mapId> <pos1|pos2|spawn|spectator|checkpoint|checkpoint_spawn|finish|chest|generator|point|area_pos1|area_pos2|area> [name|tier|type]");
+            AdminCommandSupport.sendUsage(plugin, sender,
+                    "/ee setup <EVENT> <mapId> [tool] [name] - e.g. /ee setup BEDWARS arena1", "setup");
             return true;
         }
         EventType eventType = AdminCommandSupport.parseEvent(plugin, sender, args[1]);
@@ -45,8 +47,8 @@ final class AdminSetupCommandHandler {
         }
         String mapId = args[2];
         if (mapSetupService.find(eventType, mapId).isEmpty()) {
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "map not found; run /ee map create first"));
-            return true;
+            EventMap created = mapSetupService.create(eventType, mapId, player.getWorld().getName());
+            plugin.messages().send(sender, "map-created", Map.of("map", created.id(), "event", eventType.name()));
         }
         if (args.length == 3) {
             setupWizard.openPalette(player, eventType, mapId);
@@ -61,7 +63,7 @@ final class AdminSetupCommandHandler {
         }
         String value = args.length >= 5 ? args[4] : "";
         if (requiresValue(tool) && value.isBlank()) {
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "that setup mode needs a name, tier, or type"));
+            plugin.messages().send(sender, "setup-failed", Map.of("reason", "That setup mode needs a name, tier, or type."));
             return true;
         }
         if (tool == SetupTool.CHEST && !isValidChestTier(sender, value)) {
@@ -75,7 +77,7 @@ final class AdminSetupCommandHandler {
         if (setupWizard.cancel(player)) {
             plugin.messages().send(player, "setup-cancelled");
         } else {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "no setup mode was active"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "No setup mode was active."));
         }
         return true;
     }
@@ -84,7 +86,7 @@ final class AdminSetupCommandHandler {
         SetupSession active = setupWizard.session(player).orElse(null);
         if (active == null || active.eventType() != eventType || !active.mapId().equalsIgnoreCase(mapId)) {
             plugin.messages().send(player, "setup-failed", Map.of(
-                    "reason", "open that map first with /ee setup " + eventType.name() + " " + mapId
+                    "reason", "Open that map first with /ee setup " + eventType.name() + " " + mapId + "."
             ));
             return true;
         }
@@ -93,7 +95,7 @@ final class AdminSetupCommandHandler {
 
     private boolean save(Player player) {
         if (setupWizard.session(player).isEmpty()) {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "no setup mode was active"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "No setup mode was active."));
             return true;
         }
         if (setupWizard.saveAndClose(player)) {
@@ -106,7 +108,7 @@ final class AdminSetupCommandHandler {
         try {
             return SetupTool.valueOf(rawTool.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException ex) {
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "unknown setup mode"));
+            plugin.messages().send(sender, "setup-failed", Map.of("reason", "Unknown setup mode."));
             return null;
         }
     }
@@ -127,7 +129,7 @@ final class AdminSetupCommandHandler {
             if (tier >= 1 && tier <= 3) {
                 return true;
             }
-            plugin.messages().send(sender, "setup-failed", Map.of("reason", "chest tier must be 1, 2, or 3"));
+            plugin.messages().send(sender, "setup-failed", Map.of("reason", "Chest tier must be 1, 2, or 3."));
         } catch (NumberFormatException ex) {
             plugin.messages().send(sender, "invalid-number", Map.of("value", value));
         }

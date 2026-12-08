@@ -14,7 +14,7 @@ import java.util.Locale;
 final class AdminMapTabCompleter {
 
     private static final List<String> MAP_COMMANDS = List.of(
-            "create", "clear", "pos1", "pos2", "region", "spawn", "spectator", "checkpoint", "list",
+            "help", "create", "clear", "pos1", "pos2", "region", "spawn", "spectator", "checkpoint", "list",
             "tp", "retarget", "status", "transfer", "transferall", "export", "exporthub", "exporttrophy",
             "exportglobal", "exportall"
     );

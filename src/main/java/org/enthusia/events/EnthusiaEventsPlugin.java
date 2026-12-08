@@ -101,6 +101,13 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         ConfigUpdater.mergeDefaults(this, "config.yml");
         ConfigUpdater.mergeDefaults(this, "messages.yml");
         reloadConfig();
+        // Heal legacy comma-string locations into YAML maps (audit H2) so
+        // staff hand-editing config.yml stop copying 17-digit floats.
+        int migratedLocations = org.enthusia.events.util.LocationCodec.migrateConfigLocations(getConfig());
+        if (migratedLocations > 0) {
+            saveConfig();
+            getLogger().info("Migrated " + migratedLocations + " config location(s) to the map format.");
+        }
         if (getConfig().getDouble("economy.manual-start-cost", 150.0D) == 1000.0D) {
             getConfig().set("economy.manual-start-cost", 150.0D);
             saveConfig();
@@ -153,6 +160,10 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         eventManager.voteCloseHandler(voteGui::closeVoteViews);
         KitVoteListener kitVoteListener = new KitVoteListener(this, eventManager, kitService);
         eventManager.kitVotingItemsHandler(kitVoteListener::giveVotingItems);
+        org.enthusia.events.event.SpectatorToolsListener spectatorTools =
+                new org.enthusia.events.event.SpectatorToolsListener(this, eventManager);
+        eventManager.spectatorToolsHandler(spectatorTools::giveTools);
+        Bukkit.getPluginManager().registerEvents(spectatorTools, this);
         restoreConfirmGui = new RestoreConfirmGui(this, eventManager);
         scheduler = new EventScheduler(this, eventManager);
         gameplayListener = new EventGameplayListener(this, eventManager);
@@ -169,7 +180,7 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         setupWizard = new SetupWizard(this, mapSetupService);
         chatEventService = new ChatEventService(this, economy);
         specAuditRegistry = new EventSpecAuditRegistry(this, eventRegistry, mapSetupService);
-        BedWarsPolishListener bedWarsPolishListener = new BedWarsPolishListener(eventManager);
+        BedWarsPolishListener bedWarsPolishListener = new BedWarsPolishListener(this, eventManager);
 
         AdminCommand adminCommand = new AdminCommand(this, eventManager, mapSetupService, setupWizard, mapCopyService, restoreConfirmGui, kitService);
         EventCommand eventCommand = new EventCommand(this, eventManager, statsGuiService, voteGui);
@@ -193,6 +204,7 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         Bukkit.getPluginManager().registerEvents(arenaResetService, this);
         Bukkit.getPluginManager().registerEvents(boatRaceService, this);
         Bukkit.getPluginManager().registerEvents(chatEventService, this);
+        Bukkit.getPluginManager().registerEvents(new org.enthusia.events.integration.EconomyBindingListener(this), this);
         Bukkit.getPluginManager().registerEvents(statsGuiService, this);
         Bukkit.getScheduler().runTaskTimer(this, setupWizard::tickVisuals, 13L, 13L);
         Bukkit.getScheduler().runTaskTimer(this, bedWarsPolishListener::tickWinCondition, 1L, 1L);
@@ -204,6 +216,8 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         }
 
         specAuditRegistry.logStartupWarnings();
+        specAuditRegistry.logStartupSummary();
+        warnIfPodiumUnconfigured();
         scoreboardService.start();
         chatEventService.start();
         scheduler.start();
@@ -212,6 +226,12 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        // Setup marker blocks are real world edits; restore them before
+        // anything else shuts down (D-A1). Leftovers that cannot be
+        // reverted now stay persisted and are reconciled next startup.
+        if (setupWizard != null) {
+            setupWizard.shutdown();
+        }
         if (speedbuilders != null) speedbuilders.stop();
         if (arenaRecovery != null) arenaRecovery.shutdown();
         if (outcomeService != null) {
@@ -242,6 +262,53 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
             snapshotService.save();
         }
         if (traceWriter != null) traceWriter.close();
+    }
+
+    /**
+     * The podium is the trophy room's one visual payoff, and it renders
+     * nothing at all when its locations were never set — silently. Warn once
+     * at boot when a trophy room exists but podium spots do not (audit D5).
+     */
+    private void warnIfPodiumUnconfigured() {
+        if (org.enthusia.events.util.LocationCodec.decodeConfig(getConfig(), "locations.trophy-room") == null) {
+            return;
+        }
+        java.util.List<String> missing = new java.util.ArrayList<>();
+        for (String spot : java.util.List.of("first", "second", "third")) {
+            if (org.enthusia.events.util.LocationCodec.decodeConfig(getConfig(), "locations.podium." + spot) == null) {
+                missing.add(spot);
+            }
+        }
+        if (!missing.isEmpty()) {
+            getLogger().warning("Trophy room is set but podium location(s) are empty: "
+                    + String.join(", ", missing)
+                    + ". Winners' heads will not appear on the podium until locations.podium.* are set.");
+        }
+    }
+
+    /** The Vault economy, re-resolved on demand: the provider may only register after this plugin enables. */
+    public Economy economy() {
+        if (economy == null) {
+            economy = resolveEconomy();
+        }
+        return economy;
+    }
+
+    /** Pushes a newly resolved economy into the services built before the provider registered. */
+    public void refreshEconomy() {
+        Economy resolved = economy();
+        if (resolved == null) {
+            return;
+        }
+        if (eventManager != null) {
+            eventManager.bindEconomy(resolved);
+        }
+        if (outcomeService != null) {
+            outcomeService.bindEconomy(resolved);
+        }
+        if (chatEventService != null) {
+            chatEventService.bindEconomy(resolved);
+        }
     }
 
     private Economy resolveEconomy() {
@@ -280,6 +347,7 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
         mapSetupService.reload();
         seasonProgress = new org.enthusia.events.infrastructure.SeasonProgress(this);
         specAuditRegistry.logStartupWarnings();
+        specAuditRegistry.logStartupSummary();
         scheduler.restart();
         return true;
     }

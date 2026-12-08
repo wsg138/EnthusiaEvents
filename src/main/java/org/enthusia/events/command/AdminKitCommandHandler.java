@@ -6,6 +6,7 @@ import org.bukkit.entity.Player;
 import org.enthusia.events.EnthusiaEventsPlugin;
 import org.enthusia.events.kit.EventKitService;
 
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -22,7 +23,7 @@ final class AdminKitCommandHandler {
 
     boolean handle(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage("/ee kit <save|list|select|override>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee kit <save|list|select|override>", "kits");
             return true;
         }
         return switch (args[1].toLowerCase(Locale.ROOT)) {
@@ -30,7 +31,10 @@ final class AdminKitCommandHandler {
             case "list" -> list(sender);
             case "select" -> select(sender, args);
             case "override" -> override(sender, args);
-            default -> false;
+            default -> {
+                AdminCommandSupport.sendUsage(plugin, sender, "/ee kit <save|list|select|override>", "kits");
+                yield true;
+            }
         };
     }
 
@@ -40,14 +44,15 @@ final class AdminKitCommandHandler {
             return true;
         }
         if (args.length < 3) {
-            sender.sendMessage("/ee kit save <name>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee kit save <name>", "kits");
             return true;
         }
-        if (kitService.saveKit(player, args[2])) {
-            plugin.messages().send(sender, "kit-saved", Map.of("kit", args[2]));
+        String name = kitName(args, 2);
+        if (kitService.saveKit(player, name)) {
+            plugin.messages().send(sender, "kit-saved", Map.of("kit", name));
         } else {
             plugin.messages().send(sender, "setup-failed", Map.of(
-                    "reason", "kit name can only contain letters, numbers, underscore, or dash"
+                    "reason", "Kit name needs at least one letter or number."
             ));
         }
         return true;
@@ -67,20 +72,21 @@ final class AdminKitCommandHandler {
             return true;
         }
         if (args.length < 3) {
-            sender.sendMessage("/ee kit select <name>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee kit select <name>", "kits");
             return true;
         }
-        if (kitService.selectKit(player, args[2])) {
-            plugin.messages().send(sender, "kit-selected", Map.of("kit", args[2]));
+        String name = kitName(args, 2);
+        if (kitService.selectKit(player, name)) {
+            plugin.messages().send(sender, "kit-selected", Map.of("kit", storedName(name)));
         } else {
-            plugin.messages().send(sender, "kit-not-found", Map.of("kit", args[2]));
+            plugin.messages().send(sender, "kit-not-found", Map.of("kit", name));
         }
         return true;
     }
 
     private boolean override(CommandSender sender, String[] args) {
         if (args.length < 4) {
-            sender.sendMessage("/ee kit override <player> <kit>");
+            AdminCommandSupport.sendUsage(plugin, sender, "/ee kit override <player> <kit>", "kits");
             return true;
         }
         Player target = Bukkit.getPlayerExact(args[2]);
@@ -88,11 +94,24 @@ final class AdminKitCommandHandler {
             plugin.messages().send(sender, "event-no-snapshot");
             return true;
         }
-        if (kitService.selectKit(target, args[3])) {
-            plugin.messages().send(sender, "kit-override", Map.of("player", target.getName(), "kit", args[3]));
+        String name = kitName(args, 3);
+        if (kitService.selectKit(target, name)) {
+            plugin.messages().send(sender, "kit-override", Map.of("player", target.getName(), "kit", storedName(name)));
         } else {
-            plugin.messages().send(sender, "kit-not-found", Map.of("kit", args[3]));
+            plugin.messages().send(sender, "kit-not-found", Map.of("kit", name));
         }
         return true;
+    }
+
+    /**
+     * Kit names may contain spaces ("Diamond SMP"), so a kit command's name
+     * is every argument from {@code from} to the end of the line, joined.
+     */
+    static String kitName(String[] args, int from) {
+        return String.join(" ", Arrays.copyOfRange(args, from, args.length)).trim();
+    }
+
+    private String storedName(String name) {
+        return kitService.kit(name).map(EventKitService.EventKit::name).orElse(name);
     }
 }

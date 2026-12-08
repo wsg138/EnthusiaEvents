@@ -28,6 +28,6 @@ public final class RecoveryIsolationListener implements Listener {
         String message = e.getMessage().toLowerCase(java.util.Locale.ROOT);
         boolean recovery = (message.startsWith("/ee recovery ") || message.startsWith("/event recovery ") || message.startsWith("/events recovery "))
                 && e.getPlayer().hasPermission("enthusia.events.admin") && e.getPlayer().hasPermission("enthusia.events.recovery.apply");
-        if (!recovery) { e.setCancelled(true); e.getPlayer().sendMessage("Inventory recovery needs staff reconciliation before commands or transfers."); }
+        if (!recovery) { e.setCancelled(true); plugin.messages().send(e.getPlayer(), "recovery-isolation-blocked"); }
     }
 }

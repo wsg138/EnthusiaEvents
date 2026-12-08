@@ -26,7 +26,7 @@ public final class PodiumService {
         clear();
         List<String> paths = List.of("locations.podium.first", "locations.podium.second", "locations.podium.third");
         for (int index = 0; index < Math.min(3, rankings.size()); index++) {
-            Location location = LocationCodec.decode(plugin.getConfig().getString(paths.get(index), ""));
+            Location location = LocationCodec.decodeConfig(plugin.getConfig(), paths.get(index));
             if (location == null || location.getWorld() == null) {
                 continue;
             }

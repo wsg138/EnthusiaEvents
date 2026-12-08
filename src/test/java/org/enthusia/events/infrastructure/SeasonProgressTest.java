@@ -30,11 +30,19 @@ class SeasonProgressTest {
  void participate(SeasonProgress service,EventSession session) { clock.add(1000);service.sample(session);clock.add(1000);service.sample(session);service.finished(session,id); }
  @Test void completionIdempotencyRestartPersonalBestAndCosmeticOwnership() throws Exception {
   var service=new SeasonProgress(plugin,clock);var session=session(false);service.pin(session,List.of(id));participate(service,session);service.complete(session,Set.of(id));
-  assertTrue(String.join(";",service.view(id)).contains("Completed eligible events: 1; wins: 1"));assertTrue(String.join(";",service.view(id)).contains("PARKOUR/unconfigured: 2000ms"));
+  assertTrue(String.join(";",service.view(id)).contains("Completed eligible events: 1; wins: 1"));assertTrue(String.join(";",service.view(id)).contains("Personal best Parkour: 2,000ms"));
   service.complete(session,Set.of(id));assertTrue(service.equip(id,COSMETIC_ID).contains(COSMETIC_ID));
   var restarted=new SeasonProgress(plugin,clock);assertTrue(String.join(";",restarted.view(id)).contains("Selected cosmetic: champion"));
   restarted.pin(session,List.of(id));participate(restarted,session);restarted.complete(session,Set.of(id));
   assertTrue(String.join(";",restarted.view(id)).contains("Completed eligible events: 1; wins: 1"));
+ }
+ @Test void personalBestOnQualifiedCourseShowsEventAndMapWithoutHash() throws Exception {
+  var service=new SeasonProgress(plugin,clock);var session=session(false);var map=new EventMap(EventType.PARKOUR,"speedway");session.selectedMap(map);
+  service.pin(session,List.of(id));participate(service,session);service.complete(session,Set.of(id));
+  String view=String.join(";",service.view(id));
+  assertTrue(view.contains("Personal best Parkour (speedway): 2,000ms"),view);
+  assertFalse(view.contains("#"),view);
+  assertFalse(view.contains("unconfigured"),view);
  }
  @Test void privateTestAfkAndCancelledSessionsCannotUnlock() throws Exception {
   var service=new SeasonProgress(plugin,clock);var privateSession=session(true);service.pin(privateSession,List.of(id));participate(service,privateSession);service.complete(privateSession,Set.of(id));

@@ -1,9 +1,12 @@
 package org.enthusia.events.event;
 
 import net.milkbowl.vault.economy.Economy;
+import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Color;
@@ -34,10 +37,13 @@ import org.enthusia.events.config.EventConfigService;
 import org.enthusia.events.kit.EventKitService;
 import org.enthusia.events.loot.LootTableService;
 import org.enthusia.events.reset.ArenaResetService;
+import org.enthusia.events.reset.SessionBlockTracker;
 import org.enthusia.events.scoreboard.EventScoreboardService;
 import org.enthusia.events.stats.EventStatsService;
 import org.enthusia.events.trophy.PodiumService;
+import org.enthusia.events.util.ChunkPreloader;
 import org.enthusia.events.util.LocationCodec;
+import org.enthusia.events.util.MoneyFormat;
 import org.enthusia.events.util.TeleportService;
 
 import java.time.Duration;
@@ -48,6 +54,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -77,7 +85,14 @@ public final class EventManager {
     private final EventRegistry registry;
     private final PlayerSnapshotService snapshotService;
     private final EventStatsService statsService;
-    private final Economy economy;
+    private volatile Economy economy;
+
+    /** Late binding for a Vault provider that registered after construction. */
+    public void bindEconomy(Economy economy) {
+        if (economy != null) {
+            this.economy = economy;
+        }
+    }
     private final MapSetupService mapSetupService;
     private final EventConfigService eventConfigService;
     private final EventKitService kitService;
@@ -97,11 +112,15 @@ public final class EventManager {
     private BukkitTask preStartTask;
     private BukkitTask bracketTask;
     private BukkitTask raceFinishTask;
+    private BossBar sessionBossBar;
+    private BukkitTask bossBarTask;
+    private final java.util.Set<UUID> bossBarViewers = new java.util.HashSet<>();
     private int countdownRemaining;
     private int preStartRemaining;
     private int voteRemaining;
     private long activeEndsAtMillis;
     private boolean readyCountdownApplied;
+    private int preflightReleaseWaits;
     private Runnable voteCloseHandler = () -> {
     };
     private Consumer<Player> kitVotingItemsHandler = player -> {
@@ -173,18 +192,22 @@ public final class EventManager {
         if (session != null) {
             return false;
         }
+        if (manualStartBlockedByScheduledVote()) {
+            return false;
+        }
         List<EventDefinition> choices = forced == null ? randomAvailableChoices() : validChoice(forced);
         if (choices.isEmpty()) {
             return false;
         }
-        if (initiator instanceof Player player && economy != null && !player.hasPermission("enthusia.events.start.free")) {
-            double cost = discountedRandom
-                    ? plugin.getConfig().getDouble("economy.random-start-cost", 750.0D)
-                    : plugin.getConfig().getDouble("economy.manual-start-cost", 150.0D);
-            if (!economy.has(player, cost)) {
-                return false;
+        double chargedCost = 0.0D;
+        if (initiator instanceof Player player) {
+            chargedCost = manualStartCost(player, discountedRandom);
+            if (chargedCost > 0.0D) {
+                if (!economy.has(player, chargedCost)) {
+                    return false;
+                }
+                economy.withdrawPlayer(player, chargedCost);
             }
-            economy.withdrawPlayer(player, cost);
         }
 
         EventDefinition definition = choices.getFirst();
@@ -193,6 +216,13 @@ public final class EventManager {
             runtimeScoreboardValues.clear();
             session = newSession(definition, EventPhase.JOIN);
             session.startedBy(player.getName());
+            if (chargedCost > 0.0D) {
+                session.recordPaidStart(player.getUniqueId(), chargedCost);
+                plugin.messages().send(player, "event-start-paid", Map.of(
+                        "amount", MoneyFormat.format(chargedCost),
+                        "event", definition.displayName()
+                ));
+            }
             session.waitingHub(configuredLocation("locations.waiting-hub"));
             session.trophyRoom(configuredLocation("locations.trophy-room"));
             selectMapForSession();
@@ -239,7 +269,7 @@ public final class EventManager {
         for (UUID uuid : session.invitedPlayers()) {
             Player player = Bukkit.getPlayer(uuid);
             if (player != null) {
-                plugin.messages().send(player, "private-event-invite", Map.of("event", definition.displayName()));
+                sendPrivateInvite(player, definition.displayName());
             }
         }
         return true;
@@ -250,33 +280,87 @@ public final class EventManager {
             return false;
         }
         session.invitedPlayers().add(player.getUniqueId());
-        plugin.messages().send(player, "private-event-invite", Map.of("event", session.definition().displayName()));
+        sendPrivateInvite(player, session.definition().displayName());
         return true;
     }
 
+    /**
+     * A private invite is the one message where a click matters most — it
+     * is time-limited — so it goes out as a clickable component like the
+     * public join prompt, not as plain text telling the player to type a
+     * command (audit F9).
+     */
+    private void sendPrivateInvite(Player player, String eventName) {
+        var serializer = LegacyComponentSerializer.legacySection();
+        Component message = serializer.deserialize(plugin.messages().prefix())
+                .append(serializer.deserialize(plugin.messages().format("private-invite-lead", Map.of("event", eventName))))
+                .append(serializer.deserialize(plugin.messages().get("join-prompt-click"))
+                        .clickEvent(ClickEvent.runCommand("/event join")))
+                .append(serializer.deserialize(plugin.messages().get("private-invite-tail")));
+        player.sendMessage(message);
+    }
+
+    /** What this player would actually be charged for a manual start; 0 when the start is free for them. */
+    public double manualStartCost(Player player, boolean discountedRandom) {
+        if (player == null || economy == null || player.hasPermission("enthusia.events.start.free")) {
+            return 0.0D;
+        }
+        return discountedRandom
+                ? plugin.getConfig().getDouble("economy.random-start-cost", 750.0D)
+                : plugin.getConfig().getDouble("economy.manual-start-cost", 150.0D);
+    }
+
+    /**
+     * Returns a paid start fee to the player who paid it, at most once per
+     * session. Used when the event they paid for never actually runs.
+     */
+    private void refundPaidStart(EventSession target) {
+        if (target == null || economy == null || target.paidStarterId() == null
+                || target.paidStartRefunded() || target.paidStartAmount() <= 0.0D) {
+            return;
+        }
+        target.markPaidStartRefunded();
+        OfflinePlayer starter = Bukkit.getOfflinePlayer(target.paidStarterId());
+        boolean refunded = org.enthusia.events.util.EconomyDeposits.deposit(economy, starter, target.paidStartAmount());
+        if (!refunded) {
+            plugin.getLogger().warning("Start fee refund of " + MoneyFormat.format(target.paidStartAmount())
+                    + " for " + starter.getName() + " could not be deposited.");
+        }
+        Player online = starter.getPlayer();
+        if (online != null && refunded) {
+            plugin.messages().send(online, "event-start-refunded", Map.of(
+                    "amount", MoneyFormat.format(target.paidStartAmount())
+            ));
+        }
+    }
+
     public String manualStartFailureReason(Player player, EventDefinition forced, boolean discountedRandom) {
-        if (isArenaResetting()) return "the previous arena reset is pending; staff can retry it with /ee resetarena";
+        // Reasons are full sentences: they are shown to players verbatim, so
+        // no lowercase fragments and no staff-only advice (that lives in the
+        // event-start-failed-staff-hint message, sent only to staff).
+        if (isArenaResetting()) return "The previous arena reset is still pending.";
         if (session != null) {
-            return "a " + session.definition().displayName() + " event is already running";
+            return "A " + session.definition().displayName() + " event is already running.";
+        }
+        if (manualStartBlockedByScheduledVote()) {
+            return "Manual starts are paused near the scheduled vote (it opens at " + nextVoteClockLabel() + ").";
         }
         if (forced != null && mapSetupService.usableMapsFor(forced.type()).isEmpty()) {
-            return forced.displayName() + " has no completed map setup";
+            return forced.displayName() + " has no completed map setup.";
         }
         if (forced != null && isEventDisabled(forced.type())) {
-            return forced.displayName() + " is disabled by staff";
+            return forced.displayName() + " is disabled by staff.";
         }
         if (forced == null && availableStartChoices().isEmpty()) {
-            return "no events with completed map setup are available";
+            return "No events with completed map setup are available.";
         }
         if (player != null && economy != null && !player.hasPermission("enthusia.events.start.free")) {
-            double cost = discountedRandom
-                    ? plugin.getConfig().getDouble("economy.random-start-cost", 750.0D)
-                    : plugin.getConfig().getDouble("economy.manual-start-cost", 150.0D);
+            double cost = manualStartCost(player, discountedRandom);
             if (!economy.has(player, cost)) {
-                return "you need " + cost + " to start an event";
+                return "You need $" + MoneyFormat.format(cost) + " to start an event.";
             }
         }
-        return "start conditions were not met";
+        return "Start conditions were not met.";
     }
 
     public void voteCloseHandler(Runnable voteCloseHandler) {
@@ -287,6 +371,32 @@ public final class EventManager {
     public void kitVotingItemsHandler(Consumer<Player> kitVotingItemsHandler) {
         this.kitVotingItemsHandler = kitVotingItemsHandler == null ? player -> {
         } : kitVotingItemsHandler;
+    }
+
+    private Consumer<Player> spectatorToolsHandler = player -> {
+    };
+
+    public void spectatorToolsHandler(Consumer<Player> spectatorToolsHandler) {
+        this.spectatorToolsHandler = spectatorToolsHandler == null ? player -> {
+        } : spectatorToolsHandler;
+    }
+
+    /** Hands a new spectator their tools and the one line explaining them (audit F2). */
+    private void equipSpectator(Player player) {
+        spectatorToolsHandler.accept(player);
+        plugin.messages().send(player, "spectator-explainer");
+    }
+
+    /** Spectator teleporter: jump to a remaining participant (audit F2). */
+    public boolean teleportSpectator(Player spectator, Player target) {
+        if (session == null || target == null
+                || !session.spectators().contains(spectator.getUniqueId())
+                || !session.participants().contains(target.getUniqueId())) {
+            return false;
+        }
+        allowTeleport(spectator.getUniqueId());
+        TeleportService.teleport(plugin, spectator, target.getLocation(), "spectator teleporter");
+        return true;
     }
 
     public void gameplayRuntimeReset(Runnable gameplayRuntimeReset) {
@@ -303,6 +413,42 @@ public final class EventManager {
         if (arenaResetService != null) {
             arenaResetService.recordBlock(block);
         }
+    }
+
+    /**
+     * The session placement allowlist: in an ACTIVE session of an event type
+     * without its own block-editing rules, a participant may place cobwebs.
+     * The reset service remembers what was under each one and restores it
+     * when the session ends.
+     */
+    public boolean allowsSessionCobwebPlacement(Player player, Block block) {
+        EventSession current = session();
+        return current != null && current.phase() == EventPhase.ACTIVE
+                && current.participants().contains(player.getUniqueId())
+                && SessionBlockTracker.isAllowlistEventType(current.definition().type())
+                && block.getType() == Material.COBWEB;
+    }
+
+    /**
+     * The break half of the allowlist: a participant may break a cobweb only
+     * when this session placed it. Arena cobwebs and anything else stay
+     * protected.
+     */
+    public boolean allowsSessionCobwebBreak(Player player, Block block) {
+        EventSession current = session();
+        return current != null && current.phase() == EventPhase.ACTIVE
+                && current.participants().contains(player.getUniqueId())
+                && SessionBlockTracker.isAllowlistEventType(current.definition().type())
+                && block.getType() == Material.COBWEB
+                && isSessionPlacedCobweb(block.getLocation());
+    }
+
+    public boolean isSessionPlacedCobweb(Location location) {
+        return arenaResetService != null && arenaResetService.isSessionCobweb(location);
+    }
+
+    public boolean isSessionPlacedWater(Location location) {
+        return arenaResetService != null && arenaResetService.isSessionWater(location);
     }
 
     public void services(EventScoreboardService scoreboardService, ArenaResetService arenaResetService, PodiumService podiumService,
@@ -336,35 +482,43 @@ public final class EventManager {
         return true;
     }
 
+    /** Display name for a type, falling back to the registry's canonical name map when the type is not registered. */
+    private String displayNameFor(EventType type) {
+        EventDefinition definition = registry.definition(type);
+        return definition != null ? definition.displayName() : registry.displayNameFor(type);
+    }
+
     public String forcedStartFailureReason(EventType type) {
-        if (isArenaResetting()) return "the previous arena reset is pending; staff can retry it with /ee resetarena";
+        // Same sentence standard as manualStartFailureReason (audit C8):
+        // capitalised, display names, no embedded staff instructions.
+        if (isArenaResetting()) return "The previous arena reset is still pending.";
         if (session != null) {
-            return "a " + session.definition().displayName() + " event is already running";
+            return "A " + session.definition().displayName() + " event is already running.";
         }
         if (registry.definition(type) == null) {
-            return type.name() + " is not enabled in config.yml";
+            return displayNameFor(type) + " is not enabled in config.yml.";
         }
         if (isEventDisabled(type)) {
-            return type.name() + " is disabled by staff";
+            return displayNameFor(type) + " is disabled by staff.";
         }
         if (mapSetupService.usableMapsFor(type).isEmpty()) {
-            return type.name() + " has no completed map setup";
+            return displayNameFor(type) + " has no completed map setup.";
         }
-        return "start conditions were not met";
+        return "Start conditions were not met.";
     }
 
     public String privateStartFailureReason(EventType type) {
-        if (isArenaResetting()) return "the previous arena reset is pending; staff can retry it with /ee resetarena";
+        if (isArenaResetting()) return "The previous arena reset is still pending.";
         if (session != null) {
-            return "a " + session.definition().displayName() + " event is already running";
+            return "A " + session.definition().displayName() + " event is already running.";
         }
         if (registry.definition(type) == null) {
-            return type.name() + " is not enabled in config.yml";
+            return displayNameFor(type) + " is not enabled in config.yml.";
         }
         if (mapSetupService.usableMapsFor(type).isEmpty()) {
-            return type.name() + " has no completed map setup";
+            return displayNameFor(type) + " has no completed map setup.";
         }
-        return "start conditions were not met";
+        return "Start conditions were not met.";
     }
 
     public boolean isEventDisabled(EventType type) {
@@ -408,16 +562,57 @@ public final class EventManager {
                 && (session.phase() == EventPhase.JOIN || session.phase() == EventPhase.COUNTDOWN);
     }
 
-    public String adminStatusLine() {
-        String active = session == null
-                ? "none"
-                : session.definition().displayName() + " / " + session.phase().name()
-                + (session.privateSession() ? " / private / invited " + session.invitedPlayers().size() : "");
-        String auto = plugin.getConfig().getBoolean("schedule.enabled", false) ? "enabled" : "disabled";
-        String disabled = disabledEvents().isEmpty()
-                ? "none"
-                : disabledEvents().stream().map(Enum::name).collect(Collectors.joining(", "));
-        return "Active: " + active + " | Autostart: " + auto + " | Disabled: " + disabled;
+    /**
+     * The /ee status output as a small block of labelled lines (audit G4):
+     * one fact per line, display names and phase words instead of enums,
+     * with player counts and the time left in the current phase.
+     */
+    public List<String> adminStatusLines() {
+        List<String> lines = new ArrayList<>();
+        lines.add(plugin.messages().get("status-header"));
+        if (session == null) {
+            lines.add(plugin.messages().get("status-no-session"));
+        } else {
+            lines.add(plugin.messages().format("status-event", Map.of(
+                    "event", session.definition().displayName())));
+            lines.add(plugin.messages().format("status-phase", Map.of(
+                    "phase", PhaseNames.displayName(plugin.messages(), session.phase()))));
+            lines.add(plugin.messages().format("status-players", Map.of(
+                    "players", String.valueOf(session.participants().size()),
+                    "spectators", String.valueOf(session.spectators().size()))));
+            int secondsLeft = currentPhaseSecondsRemaining();
+            if (secondsLeft > 0) {
+                lines.add(plugin.messages().format("status-time-left", Map.of(
+                        "time", formatDuration(secondsLeft))));
+            }
+            lines.add(plugin.messages().format("status-visibility", Map.of(
+                    "visibility", plugin.messages().get(session.privateSession()
+                            ? "status-visibility-private" : "status-visibility-public"))));
+            if (session.privateSession()) {
+                lines.add(plugin.messages().format("status-invited", Map.of(
+                        "count", String.valueOf(session.invitedPlayers().size()))));
+            }
+        }
+        lines.add(plugin.messages().format("status-autostart", Map.of(
+                "state", plugin.getConfig().getBoolean("schedule.enabled", false) ? "enabled" : "disabled")));
+        lines.add(plugin.messages().format("status-disabled", Map.of(
+                "events", disabledEvents().isEmpty()
+                        ? plugin.messages().get("status-disabled-none")
+                        : disabledEvents().stream().map(this::displayNameFor).collect(Collectors.joining(", ")))));
+        return lines;
+    }
+
+    private int currentPhaseSecondsRemaining() {
+        if (session == null) {
+            return 0;
+        }
+        return switch (session.phase()) {
+            case VOTE -> Math.max(0, voteRemaining);
+            case JOIN, COUNTDOWN -> Math.max(0, countdownRemaining);
+            case PRESTART -> Math.max(0, preStartRemaining);
+            case ACTIVE -> (int) activeSecondsRemaining();
+            default -> 0;
+        };
     }
 
     public boolean join(Player player) {
@@ -460,6 +655,11 @@ public final class EventManager {
             TeleportService.teleport(plugin, player, waitingHub, "event waiting hub");
         }
         plugin.messages().send(player, "event-joined");
+        if (session.phase() == EventPhase.JOIN || session.phase() == EventPhase.COUNTDOWN) {
+            // The XP bar is borrowed as the countdown display during the
+            // wait; say so, or players think their level glitched (audit D3).
+            plugin.messages().send(player, "event-joined-xp-note");
+        }
         notifySessionPlayers("event-player-joined", player.getName(), player.getUniqueId());
         playConfiguredSound(player, "sounds.event-join");
         maybeApplyReadyCountdown();
@@ -504,6 +704,7 @@ public final class EventManager {
         player.setGameMode(GameMode.SPECTATOR);
         allowTeleport(player.getUniqueId());
         TeleportService.teleport(plugin, player, map.spectatorSpawn(), "event spectator spawn");
+        equipSpectator(player);
         plugin.messages().send(player, "event-spectating");
         notifySessionPlayers("event-player-spectating", player.getName(), player.getUniqueId());
         return true;
@@ -548,7 +749,7 @@ public final class EventManager {
         if (!session.finalRankings().contains(player.getUniqueId())) {
             session.finalRankings().add(player.getUniqueId());
         }
-        messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.GREEN + player.getName() + " finished.");
+        messageEventPlayers(plugin.messages().prefix() + ChatColor.GREEN + player.getName() + " finished.");
         session.spectators().add(player.getUniqueId());
         player.setGameMode(GameMode.SPECTATOR);
         EventMap map = session.selectedMap();
@@ -556,6 +757,7 @@ public final class EventManager {
             allowTeleport(player.getUniqueId());
             TeleportService.teleport(plugin, player, map.spectatorSpawn(), "finished spectator spawn");
         }
+        equipSpectator(player);
         if (session.participants().isEmpty()) {
             scheduleEndActiveEvent(List.copyOf(session.finalRankings()), 60L);
         } else if (session.definition().type() == EventType.ELYTRA_RACE && session.finalRankings().size() == 1) {
@@ -570,6 +772,7 @@ public final class EventManager {
         if (session == null || session.phase() != EventPhase.ACTIVE || !session.participants().remove(player.getUniqueId())) {
             return;
         }
+        session.recordPlacement(player.getUniqueId(), session.participants().size());
         cleanupBoatRacePlayer(player.getUniqueId());
         restoreTemporaryEventAttributes(player);
         session.spectators().add(player.getUniqueId());
@@ -582,11 +785,10 @@ public final class EventManager {
             allowTeleport(player.getUniqueId());
             TeleportService.teleport(plugin, player, map.spectatorSpawn(), "eliminated spectator spawn");
         }
+        equipSpectator(player);
+        sendEliminationMessage(player, reason);
         if (session.definition().type() == EventType.BLOCK_PARTY) {
-            player.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.RED + "You were eliminated " + reason + ".");
-            messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW + player.getName() + " was eliminated.");
-        } else if (!(session.definition().type() == EventType.BLOCK_PARTY && "stood on the wrong color".equalsIgnoreCase(reason))) {
-            plugin.messages().send(player, "event-eliminated", Map.of("reason", reason));
+            messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW + player.getName() + " was eliminated.");
         }
         player.setGlowing(false);
         if (session.participants().isEmpty()) {
@@ -594,6 +796,56 @@ public final class EventManager {
         } else if (isLastPlayerStandingEvent(session.definition().type()) && session.participants().size() <= 1) {
             scheduleEndActiveEvent(List.copyOf(session.participants()), 60L);
         }
+    }
+
+    /**
+     * Sends the elimination message for an internal reason code: the reason is
+     * mapped to a player sentence from messages.yml, and the moment also gets
+     * the ELIMINATED title so it does not scroll away in chat.
+     */
+    public void sendEliminationMessage(Player player, String reason) {
+        EliminationMessages.Resolution resolution = EliminationMessages.resolve(reason);
+        String phrase = plugin.messages().format(resolution.reasonKey(), resolution.placeholders());
+        plugin.messages().send(player, "event-eliminated", Map.of("reason", phrase));
+        showTitle(player, "title-eliminated", null, Map.of(), 200L,
+                LegacyComponentSerializer.legacySection().deserialize(phrase));
+    }
+
+    private void showTitle(Player player, String titleKey, String subtitleKey,
+                           Map<String, String> placeholders, long stayMillis) {
+        showTitle(player, titleKey, subtitleKey, placeholders, stayMillis, null);
+    }
+
+    private void showTitle(Player player, String titleKey, String subtitleKey,
+                           Map<String, String> placeholders, long stayMillis, Component subtitleOverride) {
+        Component title = LegacyComponentSerializer.legacySection()
+                .deserialize(plugin.messages().format(titleKey, placeholders));
+        Component subtitle = subtitleOverride != null
+                ? subtitleOverride
+                : subtitleKey == null
+                ? Component.empty()
+                : LegacyComponentSerializer.legacySection()
+                        .deserialize(plugin.messages().format(subtitleKey, placeholders));
+        player.showTitle(Title.title(title, subtitle,
+                Title.Times.times(Duration.ofMillis(250L), Duration.ofMillis(stayMillis), Duration.ofMillis(500L))));
+    }
+
+    private void showTitleToParticipants(String titleKey, String subtitleKey,
+                                         Map<String, String> placeholders, long stayMillis) {
+        if (session == null) {
+            return;
+        }
+        for (UUID uuid : session.participants()) {
+            Player player = Bukkit.getPlayer(uuid);
+            if (player != null) {
+                showTitle(player, titleKey, subtitleKey, placeholders, stayMillis);
+            }
+        }
+    }
+
+    /** The one configured chat prefix (audit C4); listeners without a plugin reference use this. */
+    public String chatPrefix() {
+        return plugin.messages().prefix();
     }
 
     public void messageEventPlayers(String message) {
@@ -833,6 +1085,9 @@ public final class EventManager {
     }
 
     private EventSession newSession(EventDefinition definition, EventPhase phase) {
+        preflightReleaseWaits = 0;
+        kitVoteItemsGiven.clear();
+        kitVoteItemsPhase = null;
         EventSession created = new EventSession(definition, phase);
         created.phaseObserver(next -> plugin.recordSessionEvidence(created, "phase", null));
         plugin.recordSessionEvidence(created, "created", null);
@@ -841,6 +1096,21 @@ public final class EventManager {
 
     public EventSession session() {
         return session;
+    }
+
+    /** Seconds left in the current vote phase (0 when not voting); the vote GUI's clock reads this. */
+    public int voteSecondsRemaining() {
+        return session != null && session.phase() == EventPhase.VOTE ? Math.max(0, voteRemaining) : 0;
+    }
+
+    /** The event queued to start after the current one, or null when the queue is empty. */
+    public EventDefinition queuedNext() {
+        return queue.peek();
+    }
+
+    /** A player's current vote in the active vote phase, or null when they have not voted. */
+    public EventType playerVote(UUID playerId) {
+        return playerVotes.get(playerId);
     }
 
     public Map<EventType, Integer> liveVotes() {
@@ -858,6 +1128,7 @@ public final class EventManager {
             boatRaceService.cleanupAll();
         }
         broadcastEventResult(session);
+        sendPersonalResults(session, rankedPlayers);
         Location trophyRoom = session.trophyRoom();
         if (trophyRoom != null) {
             for (UUID uuid : allEventPlayers()) {
@@ -870,6 +1141,11 @@ public final class EventManager {
                     player.setFlying(false);
                     allowTeleport(uuid);
                     TeleportService.teleport(plugin, player, trophyRoom, "event trophy room");
+                    // Say what this room is and how long it lasts; players
+                    // used to be teleported here in silence (audit D5).
+                    plugin.messages().send(player, "trophy-room-welcome", Map.of(
+                            "seconds", String.valueOf(plugin.getConfig().getLong("schedule.trophy-room-seconds", 15L))
+                    ));
                 }
             }
         }
@@ -884,8 +1160,25 @@ public final class EventManager {
             Set<UUID> winners = session.definition().type() == EventType.CAPTURE_PLAYERS || session.definition().type() == EventType.SPEEDBUILDERS
                     ? Set.copyOf(rankedPlayers)
                     : Set.of(rankedPlayers.getFirst());
+            double victoryReward = eventConfigService.winnerReward(session.definition().type(),
+                    plugin.getConfig().getDouble("economy.winner-reward", 100.0D));
             for (UUID winner : winners) {
                 statsService.recordWin(winner, session.definition().type());
+                Player winnerPlayer = Bukkit.getPlayer(winner);
+                if (winnerPlayer != null) {
+                    playConfiguredSound(winnerPlayer, "sounds.event-win");
+                    if (economy != null && victoryReward > 0.0D
+                            && session.definition().type() != EventType.SPEEDBUILDERS) {
+                        showTitle(winnerPlayer, "title-victory", "title-victory-subtitle-paid", Map.of(
+                                "event", session.definition().displayName(),
+                                "amount", MoneyFormat.format(victoryReward)
+                        ), 3000L);
+                    } else {
+                        showTitle(winnerPlayer, "title-victory", "title-victory-subtitle", Map.of(
+                                "event", session.definition().displayName()
+                        ), 3000L);
+                    }
+                }
             }
             for (UUID uuid : session.participants()) {
                 if (!winners.contains(uuid)) {
@@ -893,6 +1186,7 @@ public final class EventManager {
                 }
             }
         }
+        hideBossBar();
         cancelTask();
         cancelActiveTask();
         cancelPreStartTask();
@@ -900,7 +1194,7 @@ public final class EventManager {
         spawnLocked.clear();
         resetBracketState();
         phaseTask = Bukkit.getScheduler().runTaskLater(plugin, this::finishSession,
-                plugin.getConfig().getLong("schedule.trophy-room-seconds", 10L) * 20L);
+                plugin.getConfig().getLong("schedule.trophy-room-seconds", 15L) * 20L);
     }
 
     private void scheduleEndActiveEvent(List<UUID> rankedPlayers, long delayTicks) {
@@ -925,6 +1219,7 @@ public final class EventManager {
     public void stop(String reason) {
         if (plugin.speedbuilders() != null) plugin.speedbuilders().stop();
         if (session != null && plugin.seasonProgress() != null) plugin.seasonProgress().cancel(session.id());
+        hideBossBar();
         cancelTask();
         cancelActiveTask();
         cancelPreStartTask();
@@ -932,6 +1227,9 @@ public final class EventManager {
         spawnLocked.clear();
         if (session != null) {
             boolean privateSession = session.privateSession();
+            if (session.phase() != EventPhase.ACTIVE && session.phase() != EventPhase.TROPHY) {
+                refundPaidStart(session);
+            }
             restoreAll(session.participants());
             restoreAll(session.spectators());
             resetRuntimeServices();
@@ -1055,10 +1353,43 @@ public final class EventManager {
         return true;
     }
 
-    public String nextHourlyVoteLabel() {
+    /** When the next scheduled vote opens (top of the next hour, plus the configured vote second). */
+    public LocalDateTime nextVoteTime() {
         LocalDateTime now = LocalDateTime.now();
-        LocalDateTime next = now.plusHours(1).truncatedTo(ChronoUnit.HOURS);
-        return next.toString().replace('T', ' ');
+        return now.plusHours(1).truncatedTo(ChronoUnit.HOURS)
+                .plusSeconds(plugin.getConfig().getInt("schedule.hourly-vote-second", 0));
+    }
+
+    /** Player-friendly label for the next vote: "in 23 minutes, at 7:00 PM" — never a raw timestamp. */
+    public String nextHourlyVoteLabel() {
+        LocalDateTime next = nextVoteTime();
+        long minutes = Math.max(0L, Duration.between(LocalDateTime.now(), next).toMinutes());
+        String relative = minutes <= 0L
+                ? "now"
+                : "in " + minutes + " minute" + (minutes == 1L ? "" : "s");
+        return relative + ", at " + nextVoteClockLabel();
+    }
+
+    /** Clock-time label for the next scheduled vote, e.g. "7:00 PM". */
+    public String nextVoteClockLabel() {
+        return nextVoteTime().format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", Locale.US));
+    }
+
+    /**
+     * F5: schedule.start-block-window-minutes used to be a promise no code
+     * kept. Manual starts are now actually blocked inside the window before
+     * a scheduled vote, so a paid event cannot collide with the hourly vote.
+     */
+    public boolean manualStartBlockedByScheduledVote() {
+        if (!plugin.getConfig().getBoolean("schedule.enabled", false)) {
+            return false;
+        }
+        int window = plugin.getConfig().getInt("schedule.start-block-window-minutes", 5);
+        if (window <= 0) {
+            return false;
+        }
+        long minutes = Duration.between(LocalDateTime.now(), nextVoteTime()).toMinutes();
+        return minutes < window;
     }
 
     public long minutesUntilNextHour() {
@@ -1067,6 +1398,7 @@ public final class EventManager {
     }
 
     public void shutdown() {
+        hideBossBar();
         cancelTask();
         cancelActiveTask();
         cancelPreStartTask();
@@ -1144,7 +1476,15 @@ public final class EventManager {
                 .orElse(session.definition().type());
         EventDefinition definition = registry.definition(winner);
         session.definition(definition == null ? session.definition() : definition);
-        announce(plugin.messages().format("vote-winner", Map.of("event", session.definition().displayName())));
+        // Say how close the vote was, not just who won (audit C10).
+        announce(plugin.messages().format("vote-winner", Map.of(
+                "event", session.definition().displayName(),
+                "votes", String.valueOf(session.votes().getOrDefault(winner, 0)))));
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            showTitle(online, "title-vote-winner", "title-vote-winner-subtitle", Map.of(
+                    "event", session.definition().displayName()
+            ), 2000L);
+        }
         voteCloseHandler.run();
         session.phase(EventPhase.JOIN);
         selectMapForSession();
@@ -1159,7 +1499,7 @@ public final class EventManager {
             return;
         }
         readyCountdownApplied = false;
-        countdownRemaining = plugin.getConfig().getInt("schedule.join-phase-seconds", 300);
+        countdownRemaining = plugin.getConfig().getInt("schedule.join-phase-seconds", 120);
         phaseTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickJoinCountdown, 20L, 20L);
     }
 
@@ -1169,6 +1509,7 @@ public final class EventManager {
             return;
         }
         refreshKitVotingItems();
+        updateKitVoteLeaderValue();
         maybeApplyReadyCountdown();
         if (countdownRemaining <= 0) {
             if (!hasEnoughPlayersForStart()) {
@@ -1187,7 +1528,11 @@ public final class EventManager {
                 "min", String.valueOf(minPlayers(session.definition().type()))
             )));
         }
-        updateCountdownExperience(countdownRemaining, plugin.getConfig().getInt("schedule.join-phase-seconds", 300));
+        updateCountdownExperience(countdownRemaining, plugin.getConfig().getInt("schedule.join-phase-seconds", 120));
+        int bossBarTotal = session.phase() == EventPhase.COUNTDOWN
+                ? plugin.getConfig().getInt("schedule.ready-countdown-seconds", 60)
+                : plugin.getConfig().getInt("schedule.join-phase-seconds", 120);
+        refreshWaitingBossBar(countdownRemaining, bossBarTotal);
         countdownRemaining--;
     }
 
@@ -1215,6 +1560,99 @@ public final class EventManager {
         )));
     }
 
+    /**
+     * Chunks a preflight inspection needs, grouped by world: every map point
+     * (spawns, named points, chests, spectator) plus the region corners, and
+     * the neighbouring chunk wherever a point sits on a chunk border (a bed
+     * partner or the head/feet space can live there).
+     */
+    private Map<org.bukkit.World, java.util.Set<Long>> preflightChunkKeys(EventMap map) {
+        Map<org.bukkit.World, java.util.Set<Long>> byWorld = new java.util.HashMap<>();
+        java.util.List<org.bukkit.Location> points = new java.util.ArrayList<>();
+        points.addAll(map.spawns().values());
+        points.addAll(map.points().values());
+        map.chests().values().forEach(points::addAll);
+        if (map.spectatorSpawn() != null) points.add(map.spectatorSpawn());
+        if (map.region() != null && map.region().worldName() != null) {
+            var regionWorld = plugin.getServer().getWorld(map.region().worldName());
+            if (regionWorld != null) {
+                points.add(new org.bukkit.Location(regionWorld, map.region().minX(), map.region().minY(), map.region().minZ()));
+                points.add(new org.bukkit.Location(regionWorld, map.region().maxX(), map.region().maxY(), map.region().maxZ()));
+            }
+        }
+        for (org.bukkit.Location point : points) {
+            if (point == null || point.getWorld() == null) continue;
+            var keys = byWorld.computeIfAbsent(point.getWorld(), world -> new java.util.LinkedHashSet<>());
+            int cx = point.getBlockX() >> 4, cz = point.getBlockZ() >> 4;
+            keys.add(ChunkPreloader.chunkKey(cx, cz));
+            int nx = (point.getBlockX() & 15) == 0 ? cx - 1 : (point.getBlockX() & 15) == 15 ? cx + 1 : cx;
+            int nz = (point.getBlockZ() & 15) == 0 ? cz - 1 : (point.getBlockZ() & 15) == 15 ? cz + 1 : cz;
+            if (nx != cx) keys.add(ChunkPreloader.chunkKey(nx, cz));
+            if (nz != cz) keys.add(ChunkPreloader.chunkKey(cx, nz));
+            if (nx != cx && nz != cz) keys.add(ChunkPreloader.chunkKey(nx, nz));
+        }
+        return byWorld;
+    }
+
+    private boolean preflightChunksLoaded(EventMap map) {
+        for (var entry : preflightChunkKeys(map).entrySet()) {
+            for (long key : entry.getValue()) {
+                if (!entry.getKey().isChunkLoaded(ChunkPreloader.chunkX(key), ChunkPreloader.chunkZ(key))) return false;
+            }
+        }
+        return true;
+    }
+
+    /** Loads the preflight chunks through the async preloader (never a synchronous main-thread load, defect D1). */
+    private void preloadPreflightChunks(EventMap map, Runnable whenLoaded) {
+        var groups = new java.util.ArrayList<>(preflightChunkKeys(map).entrySet());
+        preloadPreflightChunks(groups, 0, whenLoaded);
+    }
+
+    private void preloadPreflightChunks(java.util.List<Map.Entry<org.bukkit.World, java.util.Set<Long>>> groups, int index, Runnable whenLoaded) {
+        if (index >= groups.size()) {
+            whenLoaded.run();
+            return;
+        }
+        var entry = groups.get(index);
+        ChunkPreloader.runWhenLoaded(plugin, entry.getKey(), entry.getValue(), "arena preflight",
+                () -> preloadPreflightChunks(groups, index + 1, whenLoaded));
+    }
+
+    private boolean preflightFindingsReady(EventMap map) {
+        return plugin.arenaPreflight() != null
+                && org.enthusia.events.infrastructure.ArenaPreflight.ready(plugin.arenaPreflight().inspect(map));
+    }
+
+    /**
+     * Defers activation until the preflight chunks are loaded, mirroring the
+     * arena-recovery deferral below: the session waits in PRESTART and
+     * activation re-enters once the terrain is readable. A safety task bounds
+     * the wait if a chunk load ever fails silently.
+     */
+    private void deferActivationForPreflightChunks(EventMap map) {
+        cancelTask(); cancelPreStartTask();
+        session.phase(EventPhase.PRESTART);
+        EventSession preparing = session;
+        preloadPreflightChunks(map, () -> {
+            synchronized (this) {
+                if (session == preparing && preparing.phase() == EventPhase.PRESTART) beginActivePhase();
+            }
+        });
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            synchronized (this) {
+                if (session == preparing && preparing.phase() == EventPhase.PRESTART) {
+                    if (preflightChunksLoaded(map)) {
+                        beginActivePhase();
+                    } else {
+                        messageEventPlayers("Arena preflight blocked activation. Staff: /ee preflight " + preparing.definition().type() + " <map>");
+                        stop("Arena preflight chunks unavailable");
+                    }
+                }
+            }
+        }, 600L);
+    }
+
     private boolean beginActivePhase() {
         if (session == null) {
             return false;
@@ -1226,16 +1664,30 @@ public final class EventManager {
         if (plugin.arenaPreflight() != null && (plugin.getConfig().getBoolean("preflight.enforce-start", false)
                 || session.definition().type() == EventType.SPEEDBUILDERS
                 || plugin.arenaRecovery().enabled(session.definition().type()))) {
-            var findings = session.selectedMap() == null ? List.<org.enthusia.events.domain.PreflightFinding>of()
-                    : plugin.arenaPreflight().inspect(session.selectedMap());
-            if (session.selectedMap() == null || !org.enthusia.events.infrastructure.ArenaPreflight.ready(findings)) {
+            if (session.selectedMap() == null) {
+                messageEventPlayers("Arena preflight blocked activation. Staff: /ee preflight " + session.definition().type() + " <map>");
+                stop("Arena preflight failed"); return false;
+            }
+            if (!preflightChunksLoaded(session.selectedMap())) {
+                // The inspector only reports on loaded chunks; without this
+                // deferral every arena on a quiet server fails enforcement
+                // with "chunk unloaded" unknowns.
+                deferActivationForPreflightChunks(session.selectedMap());
+                return true;
+            }
+            if (!preflightFindingsReady(session.selectedMap())) {
                 messageEventPlayers("Arena preflight blocked activation. Staff: /ee preflight " + session.definition().type() + " <map>");
                 stop("Arena preflight failed"); return false;
             }
         }
         if (session.definition().type() == EventType.SPEEDBUILDERS && plugin.speedbuilders() != null) {
             var errors = plugin.speedbuilders().validate(session);
-            if (!errors.isEmpty()) { messageEventPlayers(String.join("; ", errors)); stop("Speedbuilders setup incomplete"); return false; }
+            if (!errors.isEmpty()) {
+                plugin.getLogger().warning("Speedbuilders activation blocked: " + String.join("; ", errors));
+                messageEventPlayers(plugin.messages().get("speedbuilders-setup-incomplete"));
+                stop("Speedbuilders setup incomplete");
+                return false;
+            }
         }
         if (plugin.arenaRecovery() != null && plugin.arenaRecovery().enabled(session.definition().type()) && !plugin.arenaRecovery().prepared(session)) {
             if (plugin.arenaRecovery().blocked()) return false;
@@ -1246,13 +1698,24 @@ public final class EventManager {
                 if (session == preparing && preparing.phase() == EventPhase.PRESTART) beginActivePhase();
                 else plugin.arenaRecovery().reset();
             }, failure -> {
-                if (session == preparing) { messageEventPlayers(failure); stop("Arena baseline not committed"); }
+                if (session == preparing) {
+                    // The detailed reason is staff-facing (log + /ee recovery
+                    // status); players get the plain messages.yml line, never
+                    // the raw technical string.
+                    plugin.getLogger().warning("Arena baseline preparation failed for " + preparing.definition().type()
+                            + " on map " + (preparing.selectedMap() == null ? "?" : preparing.selectedMap().id()) + ": " + failure);
+                    messageEventPlayers(plugin.messages().get("event-arena-prepare-failed"));
+                    stop("Arena baseline not committed");
+                }
             });
             return true;
         }
         cancelTask();
         cancelPreStartTask();
         resetBracketState();
+        // The field is locked in from here (joins close before PRESTART);
+        // placements at the end are reported against this count (audit D6).
+        session.startingPlayerCount(session.participants().size());
         session.phase(EventPhase.PRESTART);
         EventSession startingSession = session;
         spawnLocked.clear();
@@ -1334,7 +1797,14 @@ public final class EventManager {
                         "event", session.definition().displayName(),
                         "seconds", String.valueOf(preStartRemaining)
                 )));
+                if (preStartRemaining <= 3) {
+                    showTitleToParticipants("title-countdown", "title-countdown-subtitle", Map.of(
+                            "seconds", String.valueOf(preStartRemaining),
+                            "event", session.definition().displayName()
+                    ), 1100L);
+                }
                 updateCountdownExperience(preStartRemaining, 5);
+                refreshWaitingBossBar(preStartRemaining, 5);
                 playPreStartCountdownSound(preStartRemaining);
                 preStartRemaining--;
             }
@@ -1349,12 +1819,10 @@ public final class EventManager {
         if (seconds > 3) {
             return;
         }
-        Sound sound = Sound.BLOCK_NOTE_BLOCK_PLING;
-        float pitch = 1.0F;
         for (UUID uuid : session.participants()) {
             Player player = Bukkit.getPlayer(uuid);
             if (player != null) {
-                player.playSound(player.getLocation(), sound, 0.9F, pitch);
+                playConfiguredSound(player, "sounds.countdown-tick");
             }
         }
     }
@@ -1365,7 +1833,17 @@ public final class EventManager {
         }
         boolean enforce = plugin.getConfig().getBoolean("preflight.enforce-start", false) || session.definition().type() == EventType.SPEEDBUILDERS
                 || (plugin.arenaRecovery() != null && plugin.arenaRecovery().enabled(session.definition().type()));
-        if (enforce && (session.selectedMap() == null || !org.enthusia.events.infrastructure.ArenaPreflight.ready(plugin.arenaPreflight().inspect(session.selectedMap())))) {
+        if (enforce && session.selectedMap() == null) {
+            messageEventPlayers("Arena changed or checks became unavailable during preparation; activation cancelled.");
+            stop("Final arena preflight failed"); return;
+        }
+        if (enforce && !preflightChunksLoaded(session.selectedMap())) {
+            // Players are already at the spawns, so this is a brief wait for
+            // the async preload; the prestart timer calls back every second.
+            preloadPreflightChunks(session.selectedMap(), () -> { });
+            if (preflightReleaseWaits++ < 20) return;
+        }
+        if (enforce && !preflightFindingsReady(session.selectedMap())) {
             messageEventPlayers("Arena changed or checks became unavailable during preparation; activation cancelled.");
             stop("Final arena preflight failed"); return;
         }
@@ -1386,7 +1864,9 @@ public final class EventManager {
         if (plugin.seasonProgress() != null) plugin.seasonProgress().pin(session, session.participants());
         clearCountdownExperience();
         playGoSound();
-        playGlobalEventStartSound();
+        showTitleToParticipants("title-go", "title-go-subtitle", Map.of(
+                "event", session.definition().displayName()
+        ), 1500L);
         if ((session.definition().type() == EventType.BOAT_RACE || session.definition().type() == EventType.PARKOUR
                 || session.definition().type() == EventType.HORSE_RACE)
                 && boatRaceService != null) {
@@ -1401,6 +1881,8 @@ public final class EventManager {
             plugin.speedbuilders().start(session); return;
         }
         scheduleActiveTimer(session.definition().type());
+        refreshActiveBossBar();
+        startActiveBossBarTask();
     }
 
     private void updateCountdownExperience(int seconds, int totalSeconds) {
@@ -1417,28 +1899,183 @@ public final class EventManager {
         }
     }
 
+    private final java.util.Set<UUID> kitVoteItemsGiven = new java.util.HashSet<>();
+    private EventPhase kitVoteItemsPhase;
+
+    private boolean isKitVoteEvent(EventType type) {
+        return type == EventType.FIGHT_1V1 || type == EventType.FIGHT_2V2 || type == EventType.FIGHT_FFA;
+    }
+
+    /**
+     * Kit voting items are given ONCE per phase entry (and on join, via
+     * join()), never re-seized every second: the old per-second refresh
+     * undid anything a player did with their first nine hotbar slots for
+     * the whole join phase (audit F7). The live tally rides the scoreboard
+     * instead — see updateKitVoteLeaderValue.
+     */
     private void refreshKitVotingItems() {
-        if (session == null) {
-            return;
-        }
-        if (session.definition().type() != EventType.FIGHT_1V1
-                && session.definition().type() != EventType.FIGHT_2V2
-                && session.definition().type() != EventType.FIGHT_FFA) {
+        if (session == null || !isKitVoteEvent(session.definition().type())) {
             return;
         }
         if (session.phase() != EventPhase.JOIN && session.phase() != EventPhase.COUNTDOWN) {
             return;
         }
+        if (kitVoteItemsPhase != session.phase()) {
+            kitVoteItemsGiven.clear();
+            kitVoteItemsPhase = session.phase();
+        }
         for (UUID uuid : session.participants()) {
-            Player player = Bukkit.getPlayer(uuid);
-            if (player != null) {
-                kitVotingItemsHandler.accept(player);
+            if (kitVoteItemsGiven.add(uuid)) {
+                Player player = Bukkit.getPlayer(uuid);
+                if (player != null) {
+                    kitVotingItemsHandler.accept(player);
+                }
             }
         }
     }
 
+    private void updateKitVoteLeaderValue() {
+        if (session == null || !isKitVoteEvent(session.definition().type())
+                || (session.phase() != EventPhase.JOIN && session.phase() != EventPhase.COUNTDOWN)) {
+            runtimeScoreboardValues.remove("kit-leader");
+            return;
+        }
+        Map<String, Long> standings = kitService.kitVoteStandings();
+        Map.Entry<String, Long> leader = standings.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry::getKey))
+                .findFirst()
+                .orElse(null);
+        if (leader == null) {
+            runtimeScoreboardValues.remove("kit-leader");
+            return;
+        }
+        String kitName = kitService.kit(leader.getKey())
+                .map(org.enthusia.events.kit.EventKitService.EventKit::name)
+                .orElse(leader.getKey());
+        runtimeScoreboardValues.put("kit-leader", kitName + " - " + leader.getValue()
+                + " vote" + (leader.getValue() == 1L ? "" : "s"));
+    }
+
+    /**
+     * Boss bar furniture for the waiting and active phases (audit D2):
+     * before this, phase timing existed only as chat lines and the borrowed
+     * XP bar, so a player who looked away had no idea how long was left.
+     * During JOIN the bar also carries the one number that creates urgency —
+     * how many more players are needed (audit F1).
+     */
+    private void refreshWaitingBossBar(int secondsRemaining, int totalSeconds) {
+        if (session == null) {
+            return;
+        }
+        int min = minPlayers(session.definition().type());
+        int joined = session.participants().size();
+        String name;
+        if (joined < min && !session.adminStarted()) {
+            name = plugin.messages().format("bossbar-join-need", Map.of(
+                    "event", session.definition().displayName(),
+                    "time", formatDuration(Math.max(0, secondsRemaining)),
+                    "needed", String.valueOf(min - joined)
+            ));
+        } else {
+            name = plugin.messages().format("bossbar-join", Map.of(
+                    "event", session.definition().displayName(),
+                    "time", formatDuration(Math.max(0, secondsRemaining))
+            ));
+        }
+        showBossBar(name, secondsRemaining, totalSeconds, BossBar.Color.YELLOW);
+    }
+
+    private void refreshActiveBossBar() {
+        if (session == null || session.phase() != EventPhase.ACTIVE) {
+            return;
+        }
+        long total = eventConfigService.activePhaseSeconds(session.definition().type(),
+                plugin.getConfig().getLong("schedule.active-phase-seconds", 600L));
+        long remaining = activeSecondsRemaining();
+        if (total <= 0L) {
+            showBossBar(plugin.messages().format("bossbar-active-open", Map.of(
+                    "event", session.definition().displayName()
+            )), 1, 1, BossBar.Color.GREEN);
+            return;
+        }
+        showBossBar(plugin.messages().format("bossbar-active", Map.of(
+                "event", session.definition().displayName(),
+                "time", formatDuration((int) Math.min(Integer.MAX_VALUE, remaining))
+        )), (int) Math.min(Integer.MAX_VALUE, remaining), (int) Math.min(Integer.MAX_VALUE, total), BossBar.Color.GREEN);
+    }
+
+    private void showBossBar(String legacyName, int remaining, int total, BossBar.Color color) {
+        Component name = LegacyComponentSerializer.legacySection().deserialize(legacyName);
+        float progress = total <= 0 ? 1.0F : Math.max(0.0F, Math.min(1.0F, remaining / (float) total));
+        if (sessionBossBar == null) {
+            sessionBossBar = BossBar.bossBar(name, progress, color, BossBar.Overlay.PROGRESS);
+        } else {
+            sessionBossBar.name(name);
+            sessionBossBar.progress(progress);
+            sessionBossBar.color(color);
+        }
+        java.util.Set<UUID> wanted = new java.util.HashSet<>();
+        if (session != null) {
+            wanted.addAll(session.participants());
+            wanted.addAll(session.spectators());
+        }
+        for (UUID uuid : wanted) {
+            Player player = Bukkit.getPlayer(uuid);
+            if (player != null && bossBarViewers.add(uuid)) {
+                player.showBossBar(sessionBossBar);
+            }
+        }
+        for (UUID uuid : new java.util.ArrayList<>(bossBarViewers)) {
+            if (!wanted.contains(uuid)) {
+                Player player = Bukkit.getPlayer(uuid);
+                if (player != null) {
+                    player.hideBossBar(sessionBossBar);
+                }
+                bossBarViewers.remove(uuid);
+            }
+        }
+    }
+
+    private void startActiveBossBarTask() {
+        cancelBossBarTask();
+        bossBarTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            synchronized (this) {
+                if (session == null || session.phase() != EventPhase.ACTIVE) {
+                    cancelBossBarTask();
+                    hideBossBar();
+                    return;
+                }
+                refreshActiveBossBar();
+            }
+        }, 20L, 20L);
+    }
+
+    private void cancelBossBarTask() {
+        if (bossBarTask != null) {
+            bossBarTask.cancel();
+            bossBarTask = null;
+        }
+    }
+
+    private void hideBossBar() {
+        cancelBossBarTask();
+        if (sessionBossBar != null) {
+            for (UUID uuid : bossBarViewers) {
+                Player player = Bukkit.getPlayer(uuid);
+                if (player != null) {
+                    player.hideBossBar(sessionBossBar);
+                }
+            }
+            sessionBossBar = null;
+        }
+        bossBarViewers.clear();
+    }
+
     private void clearCountdownExperience() {
-        if (session == null || session.definition().type() == EventType.BLOCK_PARTY) {
+        // Every event clears the borrowed XP bar the same way; Block Party
+        // used to be silently skipped here, leaving its players with a
+        // drained bar after the countdown (audit D3).
+        if (session == null) {
             return;
         }
         for (UUID uuid : session.participants()) {
@@ -1457,29 +2094,17 @@ public final class EventManager {
         for (UUID uuid : session.participants()) {
             Player player = Bukkit.getPlayer(uuid);
             if (player != null) {
-                player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_BELL, 1.0F, 1.6F);
+                playConfiguredSound(player, "sounds.event-go");
             }
-        }
-    }
-
-    private void playGlobalEventStartSound() {
-        if (session == null) {
-            return;
-        }
-        if (session.privateSession()) {
-            return;
-        }
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (session.participants().contains(player.getUniqueId()) || session.spectators().contains(player.getUniqueId())) {
-                continue;
-            }
-            player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 0.75F, 1.1F);
         }
     }
 
     private void cancelForNotEnoughPlayers() {
         if (session == null) {
             return;
+        }
+        if (plugin.getConfig().getBoolean("economy.insufficient-player-refund", true)) {
+            refundPaidStart(session);
         }
         announce(plugin.messages().format("event-cancelled-not-enough", Map.of(
                 "event", session.definition().displayName(),
@@ -1488,6 +2113,7 @@ public final class EventManager {
         )));
         restoreAll(session.participants());
         restoreAll(session.spectators());
+        hideBossBar();
         session = null;
         playerVotes.clear();
         runtimeScoreboardValues.clear();
@@ -1614,6 +2240,17 @@ public final class EventManager {
             plugin.getLogger().warning("Skipping oversized Block Party prestart floor update (" + blocks + " blocks). Resize the color floor.");
             return;
         }
+        // Load the floor's chunks asynchronously (defect D1): painting up to
+        // 20,000 blocks across cold chunks would otherwise force synchronous
+        // chunk loads on the main thread at session start.
+        ChunkPreloader.runWhenLoaded(plugin, world,
+                ChunkPreloader.regionChunks(minX, maxX, minZ, maxZ),
+                "Block Party floor",
+                () -> paintBlockPartyFloor(world, colors, minX, minY, minZ, maxX, maxY, maxZ));
+    }
+
+    private void paintBlockPartyFloor(org.bukkit.World world, Material[] colors,
+                                      int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         ThreadLocalRandom random = ThreadLocalRandom.current();
         for (int x = minX; x <= maxX; x++) {
             for (int y = minY; y <= maxY; y++) {
@@ -1636,6 +2273,7 @@ public final class EventManager {
         restoreAll(finished.participants());
         restoreAll(finished.spectators());
         resetRuntimeServices();
+        hideBossBar();
         session = null;
         playerVotes.clear();
         runtimeScoreboardValues.clear();
@@ -1721,7 +2359,9 @@ public final class EventManager {
                     allowedTeleports.remove(uuid);
                 } else {
                     plugin.getLogger().warning("Event snapshot restore failed for " + player.getName()
-                            + ". Event markers were kept and the snapshot remains pending.");
+                            + " (" + uuid + "). Event markers were kept and the snapshot remains pending."
+                            + " The player stays in recovery isolation until staff release them: run"
+                            + " /ee recovery reconcile " + uuid + " <reason> with the player online, then confirm.");
                     teleportToSafeFallback(player);
                 }
             });
@@ -1813,10 +2453,14 @@ public final class EventManager {
                 : List.of(finished.finalRankings().getFirst());
         for (UUID winner : winners) {
             OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayer(winner);
-            economy.depositPlayer(offlinePlayer, reward);
+            boolean paid = org.enthusia.events.util.EconomyDeposits.deposit(economy, offlinePlayer, reward);
+            if (!paid) {
+                plugin.getLogger().warning("Event reward of " + MoneyFormat.format(reward)
+                        + " for " + offlinePlayer.getName() + " could not be deposited.");
+            }
             Player online = offlinePlayer.getPlayer();
-            if (online != null) {
-                plugin.messages().send(online, "event-winner-paid", Map.of("amount", String.valueOf(reward)));
+            if (online != null && paid) {
+                plugin.messages().send(online, "event-winner-paid", Map.of("amount", MoneyFormat.format(reward)));
             }
         }
     }
@@ -1829,10 +2473,65 @@ public final class EventManager {
             announce(plugin.messages().format("event-ended-no-winner", Map.of("event", finished.definition().displayName())));
             return;
         }
+        // Name the prize in the result line (audit C10); the segment is
+        // empty when the event pays nothing (no economy, Speedbuilders).
+        String prize = "";
+        if (economy != null && finished.definition().type() != EventType.SPEEDBUILDERS) {
+            double reward = eventConfigService.winnerReward(finished.definition().type(),
+                    plugin.getConfig().getDouble("economy.winner-reward", 100.0D));
+            if (reward > 0.0D) {
+                prize = " Prize: $" + MoneyFormat.format(reward) + ".";
+            }
+        }
         announce(plugin.messages().format("event-ended", Map.of(
                 "event", finished.definition().displayName(),
-                "winners", winnerNames(finished.finalRankings())
+                "winners", winnerNames(finished.finalRankings()),
+                "prize", prize
         )));
+    }
+
+    /**
+     * A personal result line for everyone who played (audit D6): winners
+     * already get the VICTORY title and the payment message, so this is
+     * for the rest. Solo events report the placement recorded when the
+     * player was eliminated (or their position in a full ordered ranking
+     * for race/score events); team events name the winning side instead,
+     * because a per-player placing inside a team result would misstate
+     * it. Players with no recorded placement get no line rather than a
+     * made-up one. Private sessions skip this, like the public result
+     * broadcast.
+     */
+    private void sendPersonalResults(EventSession finished, List<UUID> rankedPlayers) {
+        if (finished.privateSession() || rankedPlayers.isEmpty()) {
+            return;
+        }
+        boolean teamEvent = finished.definition().type() == EventType.CAPTURE_THE_FLAG
+                || finished.definition().type() == EventType.CAPTURE_PLAYERS
+                || finished.definition().type() == EventType.SPEEDBUILDERS
+                || isTeamBracketEvent(finished.definition().type());
+        Set<UUID> winners = teamEvent
+                ? Set.copyOf(rankedPlayers)
+                : Set.of(rankedPlayers.getFirst());
+        for (UUID uuid : allEventPlayers()) {
+            if (winners.contains(uuid)) {
+                continue;
+            }
+            Player player = Bukkit.getPlayer(uuid);
+            if (player == null) {
+                continue;
+            }
+            if (teamEvent) {
+                plugin.messages().send(player, "event-result-team-won", Map.of(
+                        "winners", winnerNames(rankedPlayers)));
+                continue;
+            }
+            int placement = finished.placementFor(uuid, rankedPlayers);
+            if (placement > 0) {
+                plugin.messages().send(player, "event-result-placement", Map.of(
+                        "place", org.enthusia.events.util.Ordinal.of(placement),
+                        "total", String.valueOf(finished.placementTotal(uuid, rankedPlayers))));
+            }
+        }
     }
 
     private String winnerNames(List<UUID> rankings) {
@@ -1979,20 +2678,25 @@ public final class EventManager {
     }
 
     private void broadcastVotePrompt() {
-        Bukkit.broadcast(Component.text("[Events] ", NamedTextColor.GOLD)
-                .append(Component.text("An event is starting soon. ", NamedTextColor.YELLOW))
-                .append(Component.text("Click Here", NamedTextColor.AQUA)
+        // Prompt wording lives in messages.yml (audit C5); only the click
+        // behaviour stays in code. The prefix is the configured one (C4).
+        var serializer = LegacyComponentSerializer.legacySection();
+        Component message = serializer.deserialize(plugin.messages().prefix())
+                .append(serializer.deserialize(plugin.messages().get("vote-prompt-lead")))
+                .append(serializer.deserialize(plugin.messages().get("vote-prompt-click"))
                         .clickEvent(ClickEvent.runCommand("/event vote")))
-                .append(Component.text(" or type /event vote to vote on what event to play next.", NamedTextColor.GRAY)));
+                .append(serializer.deserialize(plugin.messages().get("vote-prompt-tail")));
+        Bukkit.broadcast(message);
     }
 
     private void broadcastJoinPrompt(String eventName, String source) {
-        String sourceText = source.equals("vote") ? "The vote chose " + eventName + ". " : eventName + " is open. ";
-        Component message = Component.text("[Events] ", NamedTextColor.GOLD)
-                .append(Component.text(sourceText, NamedTextColor.YELLOW))
-                .append(Component.text("Click to join", NamedTextColor.GREEN).decorate(net.kyori.adventure.text.format.TextDecoration.UNDERLINED)
+        var serializer = LegacyComponentSerializer.legacySection();
+        String leadKey = source.equals("vote") ? "join-prompt-vote-lead" : "join-prompt-lead";
+        Component message = serializer.deserialize(plugin.messages().prefix())
+                .append(serializer.deserialize(plugin.messages().format(leadKey, Map.of("event", eventName))))
+                .append(serializer.deserialize(plugin.messages().get("join-prompt-click"))
                         .clickEvent(ClickEvent.runCommand("/event join")))
-                .append(Component.text(" or type /event join.", NamedTextColor.GRAY));
+                .append(serializer.deserialize(plugin.messages().get("join-prompt-tail")));
         if (session != null && session.privateSession()) {
             for (UUID uuid : privateAudience()) {
                 Player player = Bukkit.getPlayer(uuid);
@@ -2003,6 +2707,13 @@ public final class EventManager {
             return;
         }
         Bukkit.broadcast(message);
+        // One soft blip alongside the text, for players who are not in the
+        // event — never the challenge-complete fanfare (audit D4).
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            if (!isEventPlayer(online.getUniqueId())) {
+                playConfiguredSound(online, "sounds.join-prompt");
+            }
+        }
     }
 
     public boolean teleportGameParticipant(Player player, Location destination) {
@@ -2065,7 +2776,7 @@ public final class EventManager {
             if (player != null) {
                 spawnLocked.remove(uuid);
                 player.setGameMode(GameMode.SPECTATOR);
-                player.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.GRAY
+                player.sendMessage(plugin.messages().prefix() + ChatColor.GRAY
                         + "You are waiting for your bracket match.");
             }
         }
@@ -2086,12 +2797,14 @@ public final class EventManager {
                 .orElse(null);
         bracketContestants.clear();
         session.participants().remove(loser.getUniqueId());
+        session.recordPlacement(loser.getUniqueId(), session.participants().size());
         session.spectators().add(loser.getUniqueId());
         loser.getInventory().clear();
         loser.getInventory().setArmorContents(null);
         loser.getInventory().setItemInOffHand(null);
         loser.setGameMode(GameMode.SPECTATOR);
-        plugin.messages().send(loser, "event-eliminated", Map.of("reason", reason));
+        sendEliminationMessage(loser, reason);
+        equipSpectator(loser);
 
         Player winner = winnerId == null ? null : Bukkit.getPlayer(winnerId);
         if (winnerId != null && session.participants().contains(winnerId)) {
@@ -2102,7 +2815,7 @@ public final class EventManager {
                 winner.setFireTicks(0);
                 winner.setGameMode(GameMode.SPECTATOR);
                 spawnLocked.remove(winnerId);
-                messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.GREEN
+                messageEventPlayers(plugin.messages().prefix() + ChatColor.GREEN
                         + winner.getName() + " won the bracket match.");
             }
         }
@@ -2148,7 +2861,7 @@ public final class EventManager {
         Player firstPlayer = Bukkit.getPlayer(first);
         Player secondPlayer = Bukkit.getPlayer(second);
         if (firstPlayer != null && secondPlayer != null) {
-            messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW
+            messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW
                     + firstPlayer.getName() + " vs " + secondPlayer.getName() + ".");
         }
     }
@@ -2210,7 +2923,7 @@ public final class EventManager {
         prepareBracketTeam(firstTeam, spawns, 0);
         prepareBracketTeam(secondTeam, spawns, 1);
         prepareWaitingBracketPlayers();
-        messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW
+        messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW
                 + teamNames(firstTeam) + " vs " + teamNames(secondTeam) + ".");
     }
 
@@ -2222,13 +2935,19 @@ public final class EventManager {
         loser.getInventory().setArmorContents(null);
         loser.getInventory().setItemInOffHand(null);
         loser.setGameMode(GameMode.SPECTATOR);
-        plugin.messages().send(loser, "event-eliminated", Map.of("reason", reason));
+        sendEliminationMessage(loser, reason);
+        equipSpectator(loser);
 
         boolean teammateAlive = losingTeam.stream()
                 .filter(uuid -> !uuid.equals(loser.getUniqueId()))
                 .anyMatch(uuid -> bracketContestants.contains(uuid) && session.participants().contains(uuid));
         if (teammateAlive) {
             return true;
+        }
+        // The team is out: both members place together, recorded now —
+        // the first member fell earlier without a placement of their own.
+        for (UUID member : losingTeam) {
+            session.recordPlacement(member, session.participants().size());
         }
 
         List<UUID> winningTeam = bracketContestants.stream()
@@ -2256,7 +2975,7 @@ public final class EventManager {
                 winner.setGameMode(GameMode.SPECTATOR);
                 spawnLocked.remove(uuid);
             }
-            messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.GREEN
+            messageEventPlayers(plugin.messages().prefix() + ChatColor.GREEN
                     + teamNames(onlineWinners) + " won the bracket match.");
         }
         scheduleNextBracketMatch();
@@ -2264,21 +2983,28 @@ public final class EventManager {
     }
 
     private void prepareBracketTeam(List<UUID> team, List<Map.Entry<String, Location>> spawns, int teamIndex) {
-        for (int offset = 0; offset < team.size(); offset++) {
-            UUID uuid = team.get(offset);
-            Location spawn = bracketTeamSpawn(spawns, teamIndex, offset);
+        for (UUID uuid : team) {
+            Location spawn = bracketTeamSpawn(spawns, teamIndex);
             prepareBracketPlayer(uuid, spawn, teamIndex);
             session.participants().add(uuid);
             session.spectators().remove(uuid);
         }
     }
 
-    private Location bracketTeamSpawn(List<Map.Entry<String, Location>> spawns, int teamIndex, int offset) {
+    private Location bracketTeamSpawn(List<Map.Entry<String, Location>> spawns, int teamIndex) {
         if (spawns.isEmpty()) {
             return null;
         }
-        int index = Math.min(spawns.size() - 1, (teamIndex * 2) + offset);
-        return spawns.get(index).getValue();
+        return spawns.get(bracketTeamSpawnIndex(spawns.size(), teamIndex)).getValue();
+    }
+
+    // Team-bracket maps define one spawn point per team (team-1-spawn,
+    // team-2-spawn), shared by both members — the same convention the
+    // respawn and spawn-protection lookups use. Indexing per player
+    // ((teamIndex * 2) + member offset) put team 1's second member on
+    // team 2's point whenever a map defines exactly two spawns (FIX-9).
+    static int bracketTeamSpawnIndex(int spawnCount, int teamIndex) {
+        return Math.min(spawnCount - 1, Math.max(0, teamIndex));
     }
 
     private void prepareWaitingBracketPlayers() {
@@ -2290,7 +3016,7 @@ public final class EventManager {
             if (player != null) {
                 spawnLocked.remove(uuid);
                 player.setGameMode(GameMode.SPECTATOR);
-                player.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.GRAY
+                player.sendMessage(plugin.messages().prefix() + ChatColor.GRAY
                         + "You are waiting for your bracket match.");
             }
         }
@@ -2565,19 +3291,35 @@ public final class EventManager {
         if (map == null || (type != EventType.SKYWARS && type != EventType.BEDWARS)) {
             return;
         }
+        Map<org.bukkit.World, List<Map.Entry<Integer, Location>>> chestsByWorld = new LinkedHashMap<>();
+        Map<org.bukkit.World, Set<Long>> chunksByWorld = new LinkedHashMap<>();
         for (Map.Entry<Integer, List<Location>> entry : map.chests().entrySet()) {
             for (Location location : entry.getValue()) {
                 if (location == null || location.getWorld() == null) {
                     continue;
                 }
-                BlockState state = location.getBlock().getState();
-                if (!(state instanceof Container container)) {
-                    continue;
-                }
-                Inventory inventory = container.getInventory();
-                inventory.clear();
-                placeLootRandomly(inventory, lootTableService.roll(type, entry.getKey()));
+                chestsByWorld.computeIfAbsent(location.getWorld(), ignored -> new ArrayList<>())
+                        .add(Map.entry(entry.getKey(), location));
+                chunksByWorld.computeIfAbsent(location.getWorld(), ignored -> new LinkedHashSet<>())
+                        .add(ChunkPreloader.chunkKey(location.getBlockX() >> 4, location.getBlockZ() >> 4));
             }
+        }
+        // Load the chest chunks asynchronously (defect D1) instead of forcing
+        // synchronous chunk loads through Location#getBlock at session start.
+        chestsByWorld.forEach((world, chests) -> ChunkPreloader.runWhenLoaded(plugin, world,
+                chunksByWorld.get(world), "event chest loot", () -> fillMapContainers(chests, type)));
+    }
+
+    private void fillMapContainers(List<Map.Entry<Integer, Location>> chests, EventType type) {
+        for (Map.Entry<Integer, Location> entry : chests) {
+            Location location = entry.getValue();
+            BlockState state = location.getBlock().getState();
+            if (!(state instanceof Container container)) {
+                continue;
+            }
+            Inventory inventory = container.getInventory();
+            inventory.clear();
+            placeLootRandomly(inventory, lootTableService.roll(type, entry.getKey()));
         }
     }
 
@@ -2750,7 +3492,7 @@ public final class EventManager {
     }
 
     private Location configuredLocation(String path) {
-        return LocationCodec.decode(plugin.getConfig().getString(path, ""));
+        return LocationCodec.decodeConfig(plugin.getConfig(), path);
     }
 
     private void playConfiguredSound(Player player, String path) {
@@ -2771,8 +3513,8 @@ public final class EventManager {
     }
 
     private CuboidRegion configuredRegion(String path) {
-        Location pos1 = LocationCodec.decode(plugin.getConfig().getString(path + ".pos1", ""));
-        Location pos2 = LocationCodec.decode(plugin.getConfig().getString(path + ".pos2", ""));
+        Location pos1 = LocationCodec.decodeConfig(plugin.getConfig(), path + ".pos1");
+        Location pos2 = LocationCodec.decodeConfig(plugin.getConfig(), path + ".pos2");
         if (pos1 == null || pos2 == null) {
             return null;
         }

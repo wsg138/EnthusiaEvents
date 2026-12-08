@@ -144,11 +144,46 @@ public final class SeasonProgress {
         ZoneId zone = ZoneId.of(plugin.getConfig().getString("seasons.display-timezone", "UTC"));
         List<String> lines = new ArrayList<>(List.of("Season " + season.id() + " ends " + season.end().atZone(zone), "Completed eligible events: " + value[0] + "; wins: " + value[1],
                 "Private/test/cancelled and inactive players are excluded; no currency or external grants."));
-        bests.getOrDefault(season.id(), Map.of()).getOrDefault(player, Map.of()).forEach((type, milliseconds) -> lines.add("Personal best " + type + ": " + milliseconds + "ms"));
+        bests.getOrDefault(season.id(), Map.of()).getOrDefault(player, Map.of()).forEach((course, milliseconds) -> lines.add(personalBestLine(course, milliseconds)));
         for (Cosmetic cosmetic : cosmetics.values()) lines.add(cosmetic.id() + " " + (owned(season.id(), player, cosmetic) ? "UNLOCKED" : "LOCKED")
                 + " requires completed=" + cosmetic.completed() + ", wins=" + cosmetic.wins() + "; victory title=" + cosmetic.title());
         lines.add("Selected cosmetic: " + selected(player, season.id()) + "; /event season equip <id|none>");
         return List.copyOf(lines);
+    }
+    /**
+     * Renders one personal-best line from its storage key. The key
+     * (TYPE/map#content-hash) stays in storage so a rebuilt course does not
+     * inherit the old course's bests; players see the event's display name
+     * and the map name, never the hash.
+     */
+    private String personalBestLine(String course, long milliseconds) {
+        String time = java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(milliseconds);
+        String[] label = courseLabel(course);
+        var messages = plugin.messages();
+        if (messages == null) {
+            return label[1] == null ? "Personal best " + label[0] + ": " + time + "ms"
+                    : "Personal best " + label[0] + " (" + label[1] + "): " + time + "ms";
+        }
+        return label[1] == null
+                ? messages.format("season-personal-best-unqualified", Map.of("event", label[0], "time", time))
+                : messages.format("season-personal-best", Map.of("event", label[0], "map", label[1], "time", time));
+    }
+    /** Splits a course key into {event display name, map name or null when unqualified}. */
+    private static String[] courseLabel(String course) {
+        int slash = course.indexOf('/');
+        String typeName = slash >= 0 ? course.substring(0, slash) : course;
+        String map = slash >= 0 ? course.substring(slash + 1) : "";
+        int hash = map.indexOf('#');
+        if (hash >= 0) map = map.substring(0, hash);
+        String event = typeName;
+        try {
+            event = org.enthusia.events.event.EventRegistry.canonicalDisplayName(org.enthusia.events.event.EventType.parse(typeName));
+        } catch (RuntimeException unknownType) {
+            // A legacy key whose type no longer exists keeps its raw name.
+            event = typeName;
+        }
+        boolean qualified = !map.isEmpty() && !map.equals("legacy-unqualified") && !map.equals("unconfigured");
+        return new String[]{event, qualified ? map : null};
     }
     private void load() throws IOException {
         Path directory = root.resolve(namespace);

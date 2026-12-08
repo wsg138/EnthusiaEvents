@@ -26,6 +26,7 @@ import org.bukkit.event.vehicle.VehicleMoveEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.util.Vector;
+import org.enthusia.events.EnthusiaEventsPlugin;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -38,7 +39,6 @@ import java.util.UUID;
  */
 public final class BedWarsPolishListener implements Listener {
 
-    private static final String ITEM_SHOP_TITLE = "BedWars Item Shop";
     private static final String BOAT_RACE_TAG = "enthusia_boat_race_boat";
     private static final double FIREBALL_DAMAGE_CAP = 1.0D;
     private static final float FIREBALL_EXPLOSION_POWER = 2.0F;
@@ -52,13 +52,15 @@ public final class BedWarsPolishListener implements Listener {
             BlockFace.WEST
     );
 
+    private final EnthusiaEventsPlugin plugin;
     private final EventManager eventManager;
     private final Set<UUID> boatFinishFeedbackSent = new LinkedHashSet<>();
     private final Set<UUID> multiverseRegistrationAttempts = new LinkedHashSet<>();
     private EventSession trackedBoatSession;
     private int multiverseScanTicks;
 
-    public BedWarsPolishListener(EventManager eventManager) {
+    public BedWarsPolishListener(EnthusiaEventsPlugin plugin, EventManager eventManager) {
+        this.plugin = plugin;
         this.eventManager = eventManager;
     }
 
@@ -164,7 +166,7 @@ public final class BedWarsPolishListener implements Listener {
                 return;
             }
             int place = current.finalRankings().indexOf(playerId) + 1;
-            finisher.sendMessage(ChatColor.GOLD + "[Events] " + ChatColor.GREEN
+            finisher.sendMessage(eventManager.chatPrefix() + ChatColor.GREEN
                     + "You finished! " + ChatColor.YELLOW + "Place: #" + place);
         });
     }
@@ -176,7 +178,7 @@ public final class BedWarsPolishListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBedWarsShopOpen(InventoryOpenEvent event) {
         if (!(event.getPlayer() instanceof Player player)
-                || !ITEM_SHOP_TITLE.equals(event.getView().getTitle())) {
+                || !plugin.messages().get("bedwars-shop-title").equals(event.getView().getTitle())) {
             return;
         }
         EventSession session = activeBedWarsSession();

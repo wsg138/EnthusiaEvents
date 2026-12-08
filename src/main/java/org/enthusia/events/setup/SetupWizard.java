@@ -21,8 +21,12 @@ import org.enthusia.events.event.CuboidRegion;
 import org.enthusia.events.event.EventMap;
 import org.enthusia.events.event.EventType;
 import org.enthusia.events.event.MapSetupService;
+import org.enthusia.events.util.ChunkPreloader;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -43,6 +47,9 @@ public final class SetupWizard {
     private final MapSetupService mapSetupService;
     private final NamespacedKey toolKey;
     private final NamespacedKey valueKey;
+    private final SetupSnapshotStore snapshotStore;
+    /** Snapshots loaded from disk at startup: their owners' setup sessions died with the restart (FIX-3). */
+    private final Set<UUID> pendingPersistedRestores = new HashSet<>();
     private final Map<UUID, SetupSession> sessions = new HashMap<>();
     private final Map<UUID, SetupInventorySnapshot> inventorySnapshots = new HashMap<>();
     private final Map<UUID, Location> pos1Selections = new HashMap<>();
@@ -53,8 +60,7 @@ public final class SetupWizard {
     private final Map<UUID, String> selectedElytraCheckpoints = new HashMap<>();
     private final Map<UUID, String> palettePages = new HashMap<>();
     private final Map<UUID, Long> paletteSwitchCooldowns = new HashMap<>();
-    private final Map<String, BlockData> originalBlocks = new HashMap<>();
-    private final Map<String, MarkerState> markerStates = new HashMap<>();
+    private final SetupMarkerTracker markerTracker;
     private final Map<UUID, List<SetupAction>> actionHistory = new HashMap<>();
     private final Map<UUID, List<Location>> visualOnlyMarkers = new HashMap<>();
 
@@ -63,6 +69,50 @@ public final class SetupWizard {
         this.mapSetupService = mapSetupService;
         this.toolKey = new NamespacedKey(plugin, "setup-tool");
         this.valueKey = new NamespacedKey(plugin, "setup-value");
+        this.snapshotStore = new SetupSnapshotStore(plugin);
+        // Snapshots that survived a restart belong to setup sessions that
+        // no longer exist; their owners get them back on next join (FIX-3).
+        snapshotStore.load().forEach((uuid, snapshot) -> {
+            inventorySnapshots.put(uuid, snapshot);
+            pendingPersistedRestores.add(uuid);
+        });
+        // Marker blocks persisted by a previous run belong to a setup
+        // session that no longer exists: restore the real arena blocks
+        // they replaced before anything else can see them (D-A1).
+        this.markerTracker = new SetupMarkerTracker(plugin);
+        int revertedMarkers = markerTracker.reconcilePersisted();
+        if (revertedMarkers > 0) {
+            plugin.getLogger().info("Reverted " + revertedMarkers
+                    + " setup marker block(s) left behind by an interrupted setup session.");
+        }
+    }
+
+    /**
+     * A staff disconnect mid-setup must not strand marker blocks in the
+     * world (D-A1): restore every block this player marked. The session
+     * itself survives a relog, as it did for the FIX-3 inventory snapshot —
+     * its map data was saved per click, and reopening setup re-marks the
+     * saved points from that data.
+     */
+    public void handleQuit(Player player) {
+        UUID uuid = player.getUniqueId();
+        List<SetupAction> history = actionHistory.get(uuid);
+        if (history != null) {
+            for (int i = history.size() - 1; i >= 0; i--) {
+                revertVisual(history.get(i).markerBlock());
+            }
+        }
+        List<Location> visuals = visualOnlyMarkers.get(uuid);
+        if (visuals != null) {
+            for (int i = visuals.size() - 1; i >= 0; i--) {
+                revertVisual(visuals.get(i));
+            }
+        }
+    }
+
+    /** Plugin disable is an exit path too: no marker may outlive the wizard (D-A1). */
+    public void shutdown() {
+        markerTracker.reconcilePersisted();
     }
 
     public void openPalette(Player player, EventType eventType, String mapId) {
@@ -77,9 +127,10 @@ public final class SetupWizard {
         player.getInventory().setItemInOffHand(null);
         givePalette(player, eventType);
         mapSetupService.find(eventType, mapId).ifPresent(map -> markExistingSetup(player, map));
+        giveSessionTools(player);
         player.updateInventory();
         plugin.messages().send(player, "setup-wizard-opened", Map.of(
-                "event", eventType.name(),
+                "event", displayName(eventType),
                 "map", mapId
         ));
     }
@@ -88,10 +139,15 @@ public final class SetupWizard {
         sessions.put(player.getUniqueId(), session);
         selectedTeams.putIfAbsent(player.getUniqueId(), "1");
         plugin.messages().send(player, "setup-mode-started", Map.of(
-                "event", session.eventType().name(),
+                "event", displayName(session.eventType()),
                 "map", session.mapId(),
                 "mode", describe(session)
         ));
+    }
+
+    private String displayName(EventType eventType) {
+        var definition = plugin.eventRegistry().definition(eventType);
+        return definition == null ? eventType.name() : definition.displayName();
     }
 
     public boolean cancel(Player player) {
@@ -115,13 +171,13 @@ public final class SetupWizard {
         if (session != null) {
             Optional<EventMap> map = mapSetupService.find(session.eventType(), session.mapId());
             if (map.isEmpty()) {
-                plugin.messages().send(player, "setup-validation-failed", Map.of("reason", "map not found"));
+                sendValidationErrors(player, List.of("Map not found."));
                 return false;
             }
             saveDefaultPendingArea(player, map.get());
             List<String> errors = mapSetupService.validate(map.get());
             if (!errors.isEmpty()) {
-                plugin.messages().send(player, "setup-validation-failed", Map.of("reason", String.join(", ", errors)));
+                sendValidationErrors(player, errors);
                 return false;
             }
         }
@@ -134,6 +190,21 @@ public final class SetupWizard {
         revertVisualsOnlyLocations(visualOnlyMarkers.remove(player.getUniqueId()));
         restoreInventory(player);
         return hadSession;
+    }
+
+    private void sendValidationErrors(Player player, List<String> errors) {
+        plugin.messages().send(player, "setup-validation-header");
+        for (String error : errors) {
+            plugin.messages().send(player, "setup-validation-line", Map.of("item", validationItem(error)));
+        }
+    }
+
+    static String validationItem(String error) {
+        String trimmed = error == null ? "" : error.trim();
+        if (trimmed.isEmpty()) {
+            return trimmed;
+        }
+        return Character.toUpperCase(trimmed.charAt(0)) + trimmed.substring(1);
     }
 
     public Optional<SetupSession> session(Player player) {
@@ -151,7 +222,9 @@ public final class SetupWizard {
                 || selection.get().tool() == SetupTool.CHECKPOINT
                 || selection.get().tool() == SetupTool.TEAM
                 || selection.get().tool() == SetupTool.PAGE
-                || selection.get().tool() == SetupTool.REMOVE);
+                || selection.get().tool() == SetupTool.REMOVE
+                || selection.get().tool() == SetupTool.SAVE
+                || selection.get().tool() == SetupTool.CANCEL);
     }
 
     public boolean usesRelativePlacementTarget(Player player) {
@@ -178,13 +251,35 @@ public final class SetupWizard {
             plugin.messages().send(player, "setup-tool-needed");
             return;
         }
+        if (selection.tool() == SetupTool.SAVE) {
+            if (saveAndClose(player)) {
+                plugin.messages().send(player, "setup-saved-finished");
+            }
+            return;
+        }
+        if (selection.tool() == SetupTool.CANCEL) {
+            if (cancel(player)) {
+                plugin.messages().send(player, "setup-cancelled");
+            }
+            return;
+        }
 
         Optional<EventMap> mapOptional = mapSetupService.find(session.eventType(), session.mapId());
         if (mapOptional.isEmpty()) {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "map not found"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "Map not found."));
+            return;
+        }
+        // The clicked block normally sits in a loaded chunk, but a tool
+        // that targets a neighbouring block (or a chunk that unloaded
+        // under the staff member) must never make applySelection read or
+        // write a block in a cold chunk: that load is synchronous and can
+        // wedge the server (F-T2). Save/cancel above stay reachable.
+        if (!SetupMarkerTracker.chunkLoaded(clickedBlock.getLocation())) {
+            plugin.messages().send(player, "setup-chunk-not-loaded");
             return;
         }
         applySelection(player, mapOptional.get(), clickedBlock, selection);
+        refreshProgress(player);
     }
 
     public void handleAirClick(Player player) {
@@ -193,6 +288,18 @@ public final class SetupWizard {
             return;
         }
         Optional<ToolSelection> selection = selectionFromHeldItem(player);
+        if (selection.isPresent() && selection.get().tool() == SetupTool.SAVE) {
+            if (saveAndClose(player)) {
+                plugin.messages().send(player, "setup-saved-finished");
+            }
+            return;
+        }
+        if (selection.isPresent() && selection.get().tool() == SetupTool.CANCEL) {
+            if (cancel(player)) {
+                plugin.messages().send(player, "setup-cancelled");
+            }
+            return;
+        }
         if (selection.isEmpty() || (selection.get().tool() != SetupTool.POS1
                 && selection.get().tool() != SetupTool.POS2
                 && selection.get().tool() != SetupTool.SPECTATOR
@@ -208,7 +315,7 @@ public final class SetupWizard {
         }
         Optional<EventMap> mapOptional = mapSetupService.find(session.eventType(), session.mapId());
         if (mapOptional.isEmpty()) {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "map not found"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "Map not found."));
             return;
         }
         EventMap map = mapOptional.get();
@@ -226,6 +333,7 @@ public final class SetupWizard {
         }
         if (selection.get().tool() == SetupTool.REMOVE) {
             removeLatest(player, map);
+            refreshProgress(player);
             return;
         }
         Location playerBlock = player.getLocation().getBlock().getLocation();
@@ -235,6 +343,7 @@ public final class SetupWizard {
             mapSetupService.save();
             record(player, SetupAction.mapLocation(SetupTool.SPECTATOR, "spectator", previous, player.getLocation().clone(), player.getLocation().getBlock().getLocation()));
             plugin.messages().send(player, "setup-click-saved", Map.of("target", "spectator spawn"));
+            refreshProgress(player);
             return;
         }
         if (selection.get().tool() == SetupTool.AREA_POS1) {
@@ -251,6 +360,7 @@ public final class SetupWizard {
         }
         if (selection.get().tool() == SetupTool.AREA) {
             saveSpecialArea(player, map, areaId(player, selection.get().value()), null);
+            refreshProgress(player);
             return;
         }
         Location previous = selection.get().tool() == SetupTool.POS1
@@ -258,6 +368,7 @@ public final class SetupWizard {
                 : pos2Selections.get(player.getUniqueId());
         applyRegionPosition(player, map, playerBlock, selection.get().tool(), "your location");
         record(player, SetupAction.pos(selection.get().tool(), previous, playerBlock.clone(), playerBlock.clone()));
+        refreshProgress(player);
     }
 
     public void tickVisuals() {
@@ -293,7 +404,7 @@ public final class SetupWizard {
         if (checkpointId == null) {
             event.setCancelled(true);
             plugin.messages().send(player, "setup-failed", Map.of(
-                    "reason", "use Start Next Checkpoint before placing checkpoint blocks"
+                    "reason", "Use Start Next Checkpoint before placing checkpoint blocks."
             ));
             return;
         }
@@ -306,9 +417,7 @@ public final class SetupWizard {
         blocks.add(location.clone());
         mapSetupService.save();
 
-        String key = blockKey(location);
-        originalBlocks.putIfAbsent(key, event.getBlockReplacedState().getBlockData().clone());
-        markerStates.put(key, new MarkerState(85, Material.GOLD_BLOCK));
+        markerTracker.captureOriginal(location, event.getBlockReplacedState().getBlockData(), 85, Material.GOLD_BLOCK);
         visualOnlyMarkers.computeIfAbsent(player.getUniqueId(), ignored -> new ArrayList<>()).add(location.clone());
         record(player, SetupAction.listLocation(SetupTool.CHECKPOINT_BLOCK, checkpointId, location.clone(), location.clone()));
 
@@ -395,7 +504,7 @@ public final class SetupWizard {
                         : checkpointSpawnId(map, selection.value());
                 if (id == null) {
                     plugin.messages().send(player, "setup-failed", Map.of(
-                            "reason", "use Start Next Checkpoint before setting its respawn point"
+                            "reason", "Use Start Next Checkpoint before setting its respawn point."
                     ));
                     return;
                 }
@@ -472,7 +581,7 @@ public final class SetupWizard {
         Location pos1 = areaPos1Selections.get(player.getUniqueId());
         Location pos2 = areaPos2Selections.get(player.getUniqueId());
         if (pos1 == null || pos2 == null) {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "set special area pos1 and pos2 first"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "Set special area pos1 and pos2 first."));
             return false;
         }
         CuboidRegion previous = map.areas().get(key);
@@ -594,6 +703,7 @@ public final class SetupWizard {
             }
         }
         player.getInventory().setItem(8, tool(Material.BARRIER, SetupTool.REMOVE, "", "Remove/Revert"));
+        giveSessionTools(player);
     }
 
     private void giveTeamSelectors(Player player) {
@@ -639,6 +749,7 @@ public final class SetupWizard {
             player.getInventory().setItem(7, tool(Material.ARROW, SetupTool.PAGE, "elytra-checkpoints", "Checkpoint Tools"));
         }
         player.getInventory().setItem(8, tool(Material.BARRIER, SetupTool.REMOVE, "", "Remove/Revert"));
+        giveSessionTools(player);
     }
 
     private void giveBedWarsPalette(Player player, String page) {
@@ -664,6 +775,87 @@ public final class SetupWizard {
             player.getInventory().setItem(7, tool(Material.RED_BED, SetupTool.PAGE, "bedwars-team", "Team Tools"));
         }
         player.getInventory().setItem(8, tool(Material.BARRIER, SetupTool.REMOVE, "", "Remove/Revert"));
+        giveSessionTools(player);
+    }
+
+    private static final int PROGRESS_SLOT = 18;
+    private static final int SAVE_SLOT = 25;
+    private static final int CANCEL_SLOT = 26;
+
+    private void giveSessionTools(Player player) {
+        if (!sessions.containsKey(player.getUniqueId())) {
+            return;
+        }
+        player.getInventory().setItem(SAVE_SLOT, tool(Material.EMERALD, SetupTool.SAVE, "", "Save Setup"));
+        player.getInventory().setItem(CANCEL_SLOT, tool(Material.REDSTONE_BLOCK, SetupTool.CANCEL, "", "Cancel Setup"));
+        refreshProgress(player);
+    }
+
+    private void refreshProgress(Player player) {
+        SetupSession session = sessions.get(player.getUniqueId());
+        if (session == null) {
+            return;
+        }
+        player.getInventory().setItem(PROGRESS_SLOT, progressItem(session));
+    }
+
+    private ItemStack progressItem(SetupSession session) {
+        ItemStack item = new ItemStack(Material.PAPER);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(plugin.messages().format("setup-progress-title", Map.of("map", session.mapId())));
+            List<String> lore = new ArrayList<>();
+            Optional<EventMap> map = mapSetupService.find(session.eventType(), session.mapId());
+            if (map.isPresent()) {
+                List<String> errors = mapSetupService.validate(map.get());
+                if (errors.isEmpty()) {
+                    lore.add(plugin.messages().get("setup-progress-complete"));
+                    lore.add(plugin.messages().get("setup-progress-complete-hint"));
+                } else {
+                    lore.add(plugin.messages().get("setup-progress-needed-header"));
+                    errors.stream().limit(10).forEach(error -> lore.add(
+                            plugin.messages().format("setup-progress-missing", Map.of("item", error))));
+                    List<String> set = progressSetLines(map.get());
+                    if (!set.isEmpty()) {
+                        lore.add(plugin.messages().get("setup-progress-set-header"));
+                        set.forEach(line -> lore.add(
+                                plugin.messages().format("setup-progress-set", Map.of("item", line))));
+                    }
+                }
+            }
+            meta.setLore(lore);
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private List<String> progressSetLines(EventMap map) {
+        List<String> set = new ArrayList<>();
+        if (map.region() != null) {
+            set.add("Region");
+        }
+        if (!map.spawns().isEmpty()) {
+            set.add(map.spawns().size() + " spawn point(s)");
+        }
+        if (map.spectatorSpawn() != null) {
+            set.add("Spectator spawn");
+        }
+        if (!map.checkpoints().isEmpty()) {
+            set.add(map.checkpoints().size() + " checkpoint/finish point(s)");
+        }
+        if (!map.points().isEmpty()) {
+            set.add(map.points().size() + " special point(s)");
+        }
+        if (!map.areas().isEmpty()) {
+            set.add(map.areas().size() + " special area(s)");
+        }
+        if (!map.chests().isEmpty()) {
+            set.add("Loot chests");
+        }
+        if (!map.generators().isEmpty()) {
+            set.add("Generators");
+        }
+        return set;
     }
 
     private void switchPalettePage(Player player, String value) {
@@ -700,6 +892,10 @@ public final class SetupWizard {
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
             meta.setDisplayName(ChatColor.YELLOW + name);
+            List<String> lore = loreFor(tool, value);
+            if (!lore.isEmpty()) {
+                meta.setLore(lore);
+            }
             PersistentDataContainer pdc = meta.getPersistentDataContainer();
             pdc.set(toolKey, PersistentDataType.STRING, tool.name());
             pdc.set(valueKey, PersistentDataType.STRING, value == null ? "" : value);
@@ -708,18 +904,55 @@ public final class SetupWizard {
         return item;
     }
 
+    private List<String> loreFor(SetupTool tool, String value) {
+        String safeValue = value == null ? "" : value;
+        return switch (tool) {
+            case POS1 -> plugin.messages().getList("setup-lore-pos1");
+            case POS2 -> plugin.messages().getList("setup-lore-pos2");
+            case SPAWN -> plugin.messages().getList(
+                    "team-spawn".equalsIgnoreCase(safeValue) ? "setup-lore-team-spawn" : "setup-lore-spawn");
+            case SPECTATOR -> plugin.messages().getList("setup-lore-spectator");
+            case CHECKPOINT -> plugin.messages().getList("setup-lore-checkpoint");
+            case CHECKPOINT_SPAWN -> plugin.messages().getList("setup-lore-checkpoint-spawn");
+            case FINISH -> plugin.messages().getList("setup-lore-finish");
+            case CHEST -> plugin.messages().formatList("setup-lore-chest",
+                    Map.of("tier", safeValue.isBlank() ? "1" : safeValue));
+            case GENERATOR -> plugin.messages().formatList("setup-lore-generator",
+                    Map.of("type", friendlyKey(safeValue)));
+            case POINT -> plugin.messages().getList(
+                    safeValue.toLowerCase(Locale.ROOT).contains("bed") ? "setup-lore-bed-point" : "setup-lore-point");
+            case AREA_POS1 -> plugin.messages().getList("setup-lore-area-pos1");
+            case AREA_POS2 -> plugin.messages().getList("setup-lore-area-pos2");
+            case AREA -> plugin.messages().formatList("setup-lore-area",
+                    Map.of("area", friendlyKey(safeValue)));
+            case TEAM -> plugin.messages().getList("setup-lore-team");
+            case PAGE -> plugin.messages().getList("setup-lore-page");
+            case REMOVE -> plugin.messages().getList("setup-lore-remove");
+            case SAVE -> plugin.messages().getList("setup-lore-save");
+            case CANCEL -> plugin.messages().getList("setup-lore-cancel");
+            case CHECKPOINT_BLOCK -> List.of();
+        };
+    }
+
     private void saveBedPoint(Player player, EventMap map, Block clickedBlock, String key) {
         if (!(clickedBlock.getBlockData() instanceof Bed clickedBed)) {
             plugin.messages().send(player, "setup-failed", Map.of(
-                    "reason", "click an actual placed bed; its material and direction will be saved"
+                    "reason", "Click an actual placed bed; its material and direction will be saved."
             ));
             return;
         }
         Block footBlock = clickedBed.getPart() == Bed.Part.FOOT
                 ? clickedBlock
                 : clickedBlock.getRelative(clickedBed.getFacing().getOppositeFace());
+        // A bed straddling a chunk border can have its foot in a chunk
+        // that is not loaded; reading it would load that chunk
+        // synchronously (F-T2).
+        if (!SetupMarkerTracker.chunkLoaded(footBlock.getLocation())) {
+            plugin.messages().send(player, "setup-chunk-not-loaded");
+            return;
+        }
         if (!(footBlock.getBlockData() instanceof Bed footBed)) {
-            plugin.messages().send(player, "setup-failed", Map.of("reason", "the bed foot block could not be found"));
+            plugin.messages().send(player, "setup-failed", Map.of("reason", "The bed foot block could not be found."));
             return;
         }
         String normalizedKey = key.toLowerCase(Locale.ROOT);
@@ -777,11 +1010,9 @@ public final class SetupWizard {
             map.spectatorSpawn(null);
             removedNames.add("spectator spawn");
         }
-        String key = blockKey(location);
-        BlockData original = originalBlocks.remove(key);
+        BlockData original = markerTracker.takeOriginal(location);
         if (original != null) {
             block.setBlockData(original, false);
-            markerStates.remove(key);
             removedNames.add("visual marker");
         }
         if (!removedNames.isEmpty()) {
@@ -903,15 +1134,7 @@ public final class SetupWizard {
     }
 
     private void revertVisual(Location markerBlock) {
-        if (markerBlock == null || markerBlock.getWorld() == null) {
-            return;
-        }
-        String key = blockKey(markerBlock);
-        BlockData original = originalBlocks.remove(key);
-        markerStates.remove(key);
-        if (original != null) {
-            markerBlock.getBlock().setBlockData(original, false);
-        }
+        markerTracker.revert(markerBlock);
     }
 
     private void record(Player player, SetupAction action) {
@@ -1070,23 +1293,43 @@ public final class SetupWizard {
     }
 
     private void captureInventory(Player player) {
-        inventorySnapshots.putIfAbsent(player.getUniqueId(), new SetupInventorySnapshot(
+        SetupInventorySnapshot fresh = new SetupInventorySnapshot(
                 player.getInventory().getContents().clone(),
                 player.getInventory().getArmorContents().clone(),
                 player.getInventory().getItemInOffHand().clone()
-        ));
+        );
+        if (inventorySnapshots.putIfAbsent(player.getUniqueId(), fresh) == null) {
+            // Persist immediately: this is the only copy of the staff
+            // member's real inventory while they are in setup (FIX-3).
+            snapshotStore.save(inventorySnapshots);
+        }
     }
 
     private void restoreInventory(Player player) {
         SetupInventorySnapshot snapshot = inventorySnapshots.remove(player.getUniqueId());
+        pendingPersistedRestores.remove(player.getUniqueId());
         if (snapshot == null) {
             return;
         }
+        snapshotStore.save(inventorySnapshots);
         player.getInventory().setContents(snapshot.contents());
         player.getInventory().setArmorContents(snapshot.armor());
         player.getInventory().setItemInOffHand(snapshot.offhand());
         player.updateInventory();
         plugin.messages().send(player, "setup-inventory-restored");
+    }
+
+    /**
+     * Gives back a setup snapshot that survived a restart (FIX-3). Only
+     * snapshots loaded from disk qualify, and only when the player is not
+     * in a live setup session: a normal relog mid-setup keeps the session
+     * (and its tools) untouched.
+     */
+    public void restorePersistedSnapshotOnJoin(Player player) {
+        if (!pendingPersistedRestores.contains(player.getUniqueId()) || sessions.containsKey(player.getUniqueId())) {
+            return;
+        }
+        restoreInventory(player);
     }
 
     private Location orientedTopCenter(Player player, Location blockLocation) {
@@ -1111,53 +1354,103 @@ public final class SetupWizard {
     }
 
     private void mark(Block block, Material material, int priority) {
-        String key = blockKey(block.getLocation());
-        MarkerState current = markerStates.get(key);
-        if (current != null && current.priority() > priority) {
-            return;
-        }
-        originalBlocks.putIfAbsent(key, block.getBlockData().clone());
-        markerStates.put(key, new MarkerState(priority, material));
-        block.setType(material, false);
+        markerTracker.mark(block, material, priority);
     }
 
-    private void markVisualOnly(Player player, Location location, Material material, int priority) {
+    /** One existing-setup marker to draw, collected before any block is touched. */
+    private record PendingMark(Location location, Material material, int priority) {
+    }
+
+    private static void collectMark(List<PendingMark> marks, Location location, Material material, int priority) {
         if (location == null || location.getWorld() == null) {
             return;
         }
-        Block block = location.getBlock();
-        mark(block, material, priority);
-        visualOnlyMarkers.computeIfAbsent(player.getUniqueId(), ignored -> new ArrayList<>()).add(block.getLocation());
+        marks.add(new PendingMark(location.clone(), material, priority));
     }
 
     private void markExistingSetup(Player player, EventMap map) {
         visualOnlyMarkers.remove(player.getUniqueId());
+        // Collect every marker from the saved map data first: building the
+        // list touches no blocks, so it is safe on a cold world. Applying
+        // the marks is the chunk-sensitive part and happens in
+        // applyExistingMarks (F-T2).
+        List<PendingMark> marks = new ArrayList<>();
         if (map.region() != null) {
-            markVisualOnly(player, new Location(Bukkit.getWorld(map.region().worldName()), map.region().minX(), map.region().minY(), map.region().minZ()), Material.LIME_WOOL, 5);
-            markVisualOnly(player, new Location(Bukkit.getWorld(map.region().worldName()), map.region().maxX(), map.region().maxY(), map.region().maxZ()), Material.RED_WOOL, 5);
+            World regionWorld = Bukkit.getWorld(map.region().worldName());
+            collectMark(marks, new Location(regionWorld, map.region().minX(), map.region().minY(), map.region().minZ()), Material.LIME_WOOL, 5);
+            collectMark(marks, new Location(regionWorld, map.region().maxX(), map.region().maxY(), map.region().maxZ()), Material.RED_WOOL, 5);
         }
-        map.spawns().values().forEach(location -> markVisualOnly(player, markerBlockBelow(location), Material.DIAMOND_BLOCK, 5));
-        markVisualOnly(player, markerBlockBelow(map.spectatorSpawn()), Material.ENDER_CHEST, 5);
-        map.checkpoints().forEach((key, location) -> markVisualOnly(player, markerBlockBelow(location),
+        map.spawns().values().forEach(location -> collectMark(marks, markerBlockBelow(location), Material.DIAMOND_BLOCK, 5));
+        collectMark(marks, markerBlockBelow(map.spectatorSpawn()), Material.ENDER_CHEST, 5);
+        map.checkpoints().forEach((key, location) -> collectMark(marks, markerBlockBelow(location),
                 key.toLowerCase(Locale.ROOT).startsWith("finish") ? Material.EMERALD_BLOCK : Material.GOLD_BLOCK, 5));
         map.checkpointBlocks().values().forEach(locations ->
-                locations.forEach(location -> markVisualOnly(player, location, Material.GOLD_BLOCK, 5)));
+                locations.forEach(location -> collectMark(marks, location, Material.GOLD_BLOCK, 5)));
         map.points().forEach((key, location) -> {
             if (!key.toLowerCase(Locale.ROOT).startsWith("bed-")) {
-                markVisualOnly(player, location, pointMarker(key), 5);
+                collectMark(marks, location, pointMarker(key), 5);
             }
         });
-        map.chests().forEach((tier, locations) -> locations.forEach(location -> markVisualOnly(player, location, chestMarker(tier), 5)));
-        map.generators().forEach((type, locations) -> locations.forEach(location -> markVisualOnly(player, location, generatorMarker(type), 5)));
+        map.chests().forEach((tier, locations) -> locations.forEach(location -> collectMark(marks, location, chestMarker(tier), 5)));
+        map.generators().forEach((type, locations) -> locations.forEach(location -> collectMark(marks, location, generatorMarker(type), 5)));
         map.areas().forEach((key, area) -> {
             World world = Bukkit.getWorld(area.worldName());
             if (world == null) {
                 return;
             }
             Material marker = areaMarker(key);
-            markVisualOnly(player, new Location(world, area.minX(), area.minY(), area.minZ()), marker, 5);
-            markVisualOnly(player, new Location(world, area.maxX(), area.maxY(), area.maxZ()), marker, 5);
+            collectMark(marks, new Location(world, area.minX(), area.minY(), area.minZ()), marker, 5);
+            collectMark(marks, new Location(world, area.maxX(), area.maxY(), area.maxZ()), marker, 5);
         });
+        applyExistingMarks(player, marks);
+    }
+
+    /**
+     * Applies the palette-open markers without ever loading a chunk
+     * synchronously (F-T2: the old code read each marked block's data on
+     * the main thread, and a cold chunk needing a version upgrade wedged
+     * the server). Markers in already-loaded chunks are applied at once,
+     * exactly as before. Markers in cold chunks are grouped by chunk and
+     * applied when that chunk finishes loading asynchronously; a chunk
+     * that fails to load skips only its own markers and tells the staff
+     * member, and markers that arrive after the session has ended are
+     * dropped rather than placed with nobody set up to revert them (the
+     * tracker would still persist their originals, but a marker nobody
+     * asked for helps no one).
+     */
+    private void applyExistingMarks(Player player, List<PendingMark> marks) {
+        Map<World, Map<Long, List<PendingMark>>> coldByWorld = new LinkedHashMap<>();
+        for (PendingMark mark : marks) {
+            if (SetupMarkerTracker.chunkLoaded(mark.location())) {
+                applyMark(player, mark);
+            } else {
+                long chunkKey = ChunkPreloader.chunkKey(mark.location().getBlockX() >> 4, mark.location().getBlockZ() >> 4);
+                coldByWorld.computeIfAbsent(mark.location().getWorld(), ignored -> new LinkedHashMap<>())
+                        .computeIfAbsent(chunkKey, ignored -> new ArrayList<>())
+                        .add(mark);
+            }
+        }
+        coldByWorld.forEach((world, byChunk) -> byChunk.forEach((chunkKey, chunkMarks) ->
+                ChunkPreloader.runWhenLoaded(plugin, world, List.of(chunkKey),
+                        "setup markers for " + player.getName(),
+                        () -> {
+                            if (sessions.containsKey(player.getUniqueId())) {
+                                chunkMarks.forEach(mark -> applyMark(player, mark));
+                            }
+                        },
+                        () -> {
+                            if (player.isOnline()) {
+                                plugin.messages().send(player, "setup-markers-skipped",
+                                        Map.of("count", String.valueOf(chunkMarks.size())));
+                            }
+                        })));
+    }
+
+    private void applyMark(Player player, PendingMark mark) {
+        if (markerTracker.mark(mark.location(), mark.material(), mark.priority())) {
+            visualOnlyMarkers.computeIfAbsent(player.getUniqueId(), ignored -> new ArrayList<>())
+                    .add(mark.location().clone());
+        }
     }
 
     private Location markerBlockBelow(Location location) {
@@ -1250,10 +1543,6 @@ public final class SetupWizard {
         }
         return stored != null && (sameBlock(stored.clone().subtract(0.0D, 1.0D, 0.0D), clickedBlock)
                 || sameBlock(stored.clone().subtract(0.5D, 1.0D, 0.5D), clickedBlock));
-    }
-
-    private String blockKey(Location location) {
-        return location.getWorld().getUID() + ":" + location.getBlockX() + ":" + location.getBlockY() + ":" + location.getBlockZ();
     }
 
     private String nextId(String prefix, int start) {
@@ -1477,9 +1766,6 @@ public final class SetupWizard {
     private record ToolSelection(SetupTool tool, String value) {
     }
 
-    private record MarkerState(int priority, Material material) {
-    }
-
     private record SetupAction(SetupTool tool, String key, Location previous, Location current, Location markerBlock,
                                CuboidRegion previousArea, CuboidRegion currentArea, String previousBlockData) {
         static SetupAction pos(SetupTool tool, Location previous, Location current, Location markerBlock) {
@@ -1522,6 +1808,8 @@ public final class SetupWizard {
                 case POS1 -> "region pos1";
                 case POS2 -> "region pos2";
                 case REMOVE -> "remove";
+                case SAVE -> "save setup";
+                case CANCEL -> "cancel setup";
             };
         }
     }

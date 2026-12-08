@@ -69,16 +69,61 @@ public final class EventRegistry {
         return definitions.get(type);
     }
 
-    private String displayName(EventType type) {
-        String[] parts = type.name().toLowerCase(Locale.ROOT).split("_");
-        StringBuilder builder = new StringBuilder();
-        for (String part : parts) {
-            if (!builder.isEmpty()) {
-                builder.append(' ');
-            }
-            builder.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+    /**
+     * Explicit display names: the canonical spellings players know (BedWars,
+     * SkyWars) cannot be derived from the enum constants, and auto-derived
+     * names misspelled them in every announcement the plugin makes.
+     */
+    private static final Map<EventType, String> DISPLAY_NAMES = new EnumMap<>(Map.ofEntries(
+            Map.entry(EventType.SKYWARS, "SkyWars"),
+            Map.entry(EventType.BEDWARS, "BedWars"),
+            Map.entry(EventType.FIGHT_1V1, "Fight 1v1"),
+            Map.entry(EventType.FIGHT_2V2, "Fight 2v2"),
+            Map.entry(EventType.FIGHT_FFA, "Fight FFA"),
+            Map.entry(EventType.SUMO_1V1, "Sumo 1v1"),
+            Map.entry(EventType.SUMO_2V2, "Sumo 2v2"),
+            Map.entry(EventType.SUMO_FFA, "Sumo FFA"),
+            Map.entry(EventType.KNOCKBACK_FFA, "Knockback FFA"),
+            Map.entry(EventType.QUAKE, "Quake"),
+            Map.entry(EventType.ONE_IN_THE_CHAMBER, "One in the Chamber"),
+            Map.entry(EventType.CAPTURE_THE_FLAG, "Capture the Flag"),
+            Map.entry(EventType.CAPTURE_PLAYERS, "Capture Players"),
+            Map.entry(EventType.BLOCK_PARTY, "Block Party"),
+            Map.entry(EventType.HOT_POTATO, "Hot Potato"),
+            Map.entry(EventType.SPLEEF, "Spleef"),
+            Map.entry(EventType.SPLEGG, "Splegg"),
+            Map.entry(EventType.RED_LIGHT_GREEN_LIGHT, "Red Light Green Light"),
+            Map.entry(EventType.BOAT_RACE, "Boat Race"),
+            Map.entry(EventType.HORSE_RACE, "Horse Race"),
+            Map.entry(EventType.ELYTRA_RACE, "Elytra Race"),
+            Map.entry(EventType.PARKOUR, "Parkour"),
+            Map.entry(EventType.RUNNER, "Runner"),
+            Map.entry(EventType.SPEEDBUILDERS, "Speedbuilders")
+    ));
+
+    /**
+     * The canonical display name for a type, whether or not the type is in
+     * the enabled list: views that list every type (the browse GUI) must
+     * spell Speedbuilders like everything else instead of falling back to
+     * the raw enum constant (G-1).
+     */
+    public String displayNameFor(EventType type) {
+        return displayName(type);
+    }
+
+    /** The canonical display name, for views that have no registry instance (season views, tools). */
+    public static String canonicalDisplayName(EventType type) {
+        return displayName(type);
+    }
+
+    private static String displayName(EventType type) {
+        String explicit = DISPLAY_NAMES.get(type);
+        if (explicit != null) {
+            return explicit;
         }
-        return builder.toString();
+        // No derived names: an unregistered type shows its raw constant so
+        // the missing entry is obvious instead of silently misspelled.
+        return type.name();
     }
 
     private String descriptionFor(EventType type) {

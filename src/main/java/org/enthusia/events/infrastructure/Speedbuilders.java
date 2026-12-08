@@ -134,15 +134,17 @@ public final class Speedbuilders implements Listener {
         if (!current()) { stop(); return; }
         round++;
         phase = "preparing";
+        players(p -> plugin.messages().send(p, "speedbuilders-round-preparing", Map.of("round", String.valueOf(round))));
         mutatePlots(true, () -> {
             phase = "memory";
-            players(p -> { p.setGameMode(GameMode.ADVENTURE); p.getInventory().clear(); p.sendMessage("Speedbuilders round " + round + ": memorize the build."); });
+            players(p -> { p.setGameMode(GameMode.ADVENTURE); p.getInventory().clear(); plugin.messages().send(p, "speedbuilders-round-memorize", Map.of("round", String.valueOf(round))); });
             countdown(Math.clamp(plugin.getConfig().getInt("speedbuilders.memory-seconds", 30), 5, 120), this::build);
         });
     }
     @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops") // Distinct inventory stacks are required per player and stack.
     private void build() {
         phase = "clearing";
+        players(p -> plugin.messages().send(p, "speedbuilders-round-clearing"));
         mutatePlots(false, () -> {
             phase = BUILD_PHASE;
             players(p -> {
@@ -151,14 +153,14 @@ public final class Speedbuilders implements Listener {
                     long required = template.values().stream().filter(s -> plugin.getServer().createBlockData(s).getMaterial() == material).count();
                     for (long count = 0; count < required; count += 64) p.getInventory().addItem(new ItemStack(material, 64));
                 }
-                p.sendMessage("Build the remembered template in your plot. Extra blocks reduce your score.");
+                plugin.messages().send(p, "speedbuilders-build");
             });
             countdown(Math.clamp(plugin.getConfig().getInt("speedbuilders.build-seconds", 90), 10, 300), this::score);
         });
     }
     private void score() {
         phase = "scoring";
-        players(p -> { p.setGameMode(GameMode.ADVENTURE); p.getInventory().clear(); });
+        players(p -> { p.setGameMode(GameMode.ADVENTURE); p.getInventory().clear(); plugin.messages().send(p, "speedbuilders-round-scoring"); });
         try {
             World world = plugin.getServer().getWorld(tracked.selectedMap().worldName());
             for (var entry : plots.entrySet()) {
@@ -166,7 +168,13 @@ public final class Speedbuilders implements Listener {
                 BuildScore score = BuildScore.compare(template, read(entry.getValue(), world));
                 totals.merge(entry.getKey(), score.points(), Integer::sum);
                 Player p = plugin.getServer().getPlayer(entry.getKey());
-                if (p != null) p.sendMessage("Score " + score.points() + "/" + score.target() + "; matched=" + score.matched() + " missing=" + score.missing() + " wrong=" + score.wrong() + " extra=" + score.extra());
+                if (p != null) plugin.messages().send(p, "speedbuilders-score", Map.of(
+                        "points", String.valueOf(score.points()),
+                        "target", String.valueOf(score.target()),
+                        "matched", String.valueOf(score.matched()),
+                        "missing", String.valueOf(score.missing()),
+                        "wrong", String.valueOf(score.wrong()),
+                        "extra", String.valueOf(score.extra())));
             }
             if (round < Math.clamp(plugin.getConfig().getInt("speedbuilders.rounds", 5), 1, 10)) nextRound(); else finish();
         } catch (RuntimeException failure) { manager.stop("Speedbuilders scoring failed; arena recovery retained"); stop(); }
@@ -176,7 +184,8 @@ public final class Speedbuilders implements Listener {
         int best = totals.entrySet().stream().filter(e -> tracked.participants().contains(e.getKey())).mapToInt(Map.Entry::getValue).max().orElse(0);
         List<UUID> winners = totals.entrySet().stream().filter(e -> tracked.participants().contains(e.getKey()) && e.getValue() == best).map(Map.Entry::getKey).toList();
         String names = winners.stream().map(id -> { Player p = plugin.getServer().getPlayer(id); return p == null ? id.toString() : p.getName(); }).collect(java.util.stream.Collectors.joining(", "));
-        manager.messageEventPlayers("Speedbuilders complete: " + names + " (" + best + " points). Equal top scores share the result; currency rewards are disabled.");
+        manager.messageEventPlayers(plugin.messages().format("speedbuilders-complete", Map.of(
+                "winners", names, "points", String.valueOf(best))));
         manager.endActiveEvent(winners);
         stop();
     }
@@ -188,7 +197,11 @@ public final class Speedbuilders implements Listener {
         task = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
             if (token != generation) return;
             if (!current()) { stop(); return; }
-            players(p -> p.sendActionBar(net.kyori.adventure.text.Component.text("Round " + round + " · " + phase + " · " + remaining[0] + "s")));
+            String phaseLabel = plugin.messages().get("speedbuilders-phase-" + phase);
+            if (phaseLabel == null || phaseLabel.isBlank()) phaseLabel = phase;
+            String bar = plugin.messages().format("speedbuilders-actionbar", Map.of(
+                    "round", String.valueOf(round), "phase", phaseLabel, "seconds", String.valueOf(Math.max(0, remaining[0]))));
+            players(p -> p.sendActionBar(net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(bar)));
             boolean elapsed = remaining[0] <= 0;
             remaining[0]--;
             if (elapsed) { task.cancel(); task = null; next.run(); }
@@ -273,7 +286,7 @@ public final class Speedbuilders implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false) public void command(PlayerCommandPreprocessEvent e) {
         if (!game() || !manager.isEventPlayer(e.getPlayer().getUniqueId())) return;
         String command = e.getMessage().trim().toLowerCase(Locale.ROOT);
-        if (!Set.of("/event leave", "/ee leave", "/events leave").contains(command)) { e.setCancelled(true); e.getPlayer().sendMessage("Leave Speedbuilders before using other commands."); }
+        if (!Set.of("/event leave", "/ee leave", "/events leave").contains(command)) { e.setCancelled(true); plugin.messages().send(e.getPlayer(), "speedbuilders-commands-blocked"); }
     }
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true) public void move(PlayerMoveEvent e) {
         if (!current() || !tracked.participants().contains(e.getPlayer().getUniqueId()) || e.getTo() == null) return;

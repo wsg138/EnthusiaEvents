@@ -30,6 +30,7 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.enthusia.events.EnthusiaEventsPlugin;
+import org.enthusia.events.util.ChunkPreloader;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -131,7 +132,7 @@ public final class EventSessionHardeningListener implements Listener {
         }
         if (isBedWarsSpawnProtected(plugin, session.selectedMap(), event.getBlockPlaced().getLocation())) {
             event.setCancelled(true);
-            event.getPlayer().sendActionBar(ChatColor.RED + "You cannot place blocks in a team spawn zone.");
+            event.getPlayer().sendActionBar(plugin.messages().get("actionbar-spawn-zone-block"));
         }
     }
 
@@ -141,11 +142,26 @@ public final class EventSessionHardeningListener implements Listener {
         if (session == null || !session.participants().contains(event.getPlayer().getUniqueId())) {
             return;
         }
-        Location target = event.getBlock().getRelative(event.getBlockFace()).getLocation();
+        Location target = bucketPourTarget(event);
         if (isBedWarsSpawnProtected(plugin, session.selectedMap(), target)) {
             event.setCancelled(true);
-            event.getPlayer().sendActionBar(ChatColor.RED + "You cannot place liquids in a team spawn zone.");
+            event.getPlayer().sendActionBar(plugin.messages().get("actionbar-spawn-zone-liquid"));
         }
+    }
+
+    /**
+     * The cell a bucket pour will actually land in. PlayerBucketEmptyEvent.getBlock()
+     * already returns that cell — Paper resolves it one step past the clicked block
+     * along the clicked face (proven live on Paper 26.2 by the session-placement
+     * work: a click on a block at y=130 produced a bucket block at y=131). This
+     * handler used to apply getRelative(face) to it, which overshoots one cell past
+     * the pour, so the spawn-protection check judged the wrong cell in both
+     * directions: a pour landing inside the zone could pass when the cell beyond
+     * it was outside, and a pour landing just outside could be refused when the
+     * cell beyond it was inside.
+     */
+    static Location bucketPourTarget(PlayerBucketEmptyEvent event) {
+        return event.getBlock().getLocation();
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -195,7 +211,7 @@ public final class EventSessionHardeningListener implements Listener {
         int left = leftovers.values().stream().mapToInt(ItemStack::getAmount).sum();
         int moved = requested - left;
         if (moved <= 0) {
-            player.sendActionBar(ChatColor.RED + "That team chest is full.");
+            player.sendActionBar(plugin.messages().get("actionbar-team-chest-full"));
             return;
         }
         int remaining = held.getAmount() - moved;
@@ -264,17 +280,29 @@ public final class EventSessionHardeningListener implements Listener {
         if (world == null) {
             return;
         }
-        int minChunkX = ((int) Math.floor(map.region().minX())) >> 4;
-        int maxChunkX = ((int) Math.floor(map.region().maxX())) >> 4;
-        int minChunkZ = ((int) Math.floor(map.region().minZ())) >> 4;
-        int maxChunkZ = ((int) Math.floor(map.region().maxZ())) >> 4;
-        for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
-            for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
-                Chunk chunk = world.getChunkAt(chunkX, chunkZ);
-                for (BlockState state : chunk.getTileEntities()) {
-                    if (state instanceof Chest chest && map.region().contains(state.getLocation())) {
-                        chest.getInventory().clear();
-                    }
+        int minBlockX = (int) Math.floor(map.region().minX());
+        int maxBlockX = (int) Math.floor(map.region().maxX());
+        int minBlockZ = (int) Math.floor(map.region().minZ());
+        int maxBlockZ = (int) Math.floor(map.region().maxZ());
+        // Load the region's chunks asynchronously (defect D1): touching every
+        // chunk of the map region with a synchronous load can stall the server
+        // on cold chunks at session start.
+        Set<Long> regionChunks = ChunkPreloader.regionChunks(minBlockX, maxBlockX, minBlockZ, maxBlockZ);
+        ChunkPreloader.runWhenLoaded(plugin, world, regionChunks, "BedWars chest clearing",
+                () -> clearLoadedBedWarsChests(map, world, regionChunks));
+    }
+
+    private void clearLoadedBedWarsChests(EventMap map, World world, Set<Long> regionChunks) {
+        for (long key : regionChunks) {
+            int chunkX = ChunkPreloader.chunkX(key);
+            int chunkZ = ChunkPreloader.chunkZ(key);
+            if (!world.isChunkLoaded(chunkX, chunkZ)) {
+                continue;
+            }
+            Chunk chunk = world.getChunkAt(chunkX, chunkZ);
+            for (BlockState state : chunk.getTileEntities()) {
+                if (state instanceof Chest chest && map.region().contains(state.getLocation())) {
+                    chest.getInventory().clear();
                 }
             }
         }
@@ -386,7 +414,7 @@ public final class EventSessionHardeningListener implements Listener {
         for (long threshold : DEATHMATCH_COUNTDOWN_SECONDS) {
             if (untilDeathmatch <= threshold && untilDeathmatch >= threshold - 1L
                     && deathmatchAnnouncements.add(threshold)) {
-                eventManager.messageEventPlayers(ChatColor.GOLD + "[Events] " + ChatColor.YELLOW
+                eventManager.messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW
                         + "Deathmatch in " + formatDuration(threshold) + ". Remaining beds will be removed.");
                 if (threshold <= 10L) {
                     for (UUID uuid : session.participants()) {
