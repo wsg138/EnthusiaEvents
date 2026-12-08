@@ -111,7 +111,12 @@ public final class EventRegistry {
         return displayName(type);
     }
 
-    private String displayName(EventType type) {
+    /** The canonical display name, for views that have no registry instance (season views, tools). */
+    public static String canonicalDisplayName(EventType type) {
+        return displayName(type);
+    }
+
+    private static String displayName(EventType type) {
         String explicit = DISPLAY_NAMES.get(type);
         if (explicit != null) {
             return explicit;

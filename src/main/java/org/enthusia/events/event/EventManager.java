@@ -1698,7 +1698,15 @@ public final class EventManager {
                 if (session == preparing && preparing.phase() == EventPhase.PRESTART) beginActivePhase();
                 else plugin.arenaRecovery().reset();
             }, failure -> {
-                if (session == preparing) { messageEventPlayers(failure); stop("Arena baseline not committed"); }
+                if (session == preparing) {
+                    // The detailed reason is staff-facing (log + /ee recovery
+                    // status); players get the plain messages.yml line, never
+                    // the raw technical string.
+                    plugin.getLogger().warning("Arena baseline preparation failed for " + preparing.definition().type()
+                            + " on map " + (preparing.selectedMap() == null ? "?" : preparing.selectedMap().id()) + ": " + failure);
+                    messageEventPlayers(plugin.messages().get("event-arena-prepare-failed"));
+                    stop("Arena baseline not committed");
+                }
             });
             return true;
         }

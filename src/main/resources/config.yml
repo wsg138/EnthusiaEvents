@@ -205,8 +205,15 @@ recovery:
     # Durable arena recovery: restores blocks even after a crash. Off until
     # an event opts in; turning it on changes how arenas reset.
     enabled: false
-    max-blocks: 20000
-    blocks-per-tick: 128
+    # Sparse capture: a baseline stores only the region's non-air blocks, so
+    # this caps how many blocks one baseline may hold - NOT the region's
+    # volume. Real arenas are mostly air and store a small fraction of their
+    # volume; the cap only refuses a region genuinely packed with blocks.
+    max-blocks: 1000000
+    # Cells scanned or written per tick while a baseline is captured or
+    # restored. Scanning is read-only and cheap under sparse capture; the
+    # budget mainly bounds the restore writes after a crash.
+    blocks-per-tick: 8192
   player-history:
     # Retained snapshots of player inventories for staff reconciliation.
     enabled: false
