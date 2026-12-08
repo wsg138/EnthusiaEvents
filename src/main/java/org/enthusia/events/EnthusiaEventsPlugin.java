@@ -226,6 +226,12 @@ public final class EnthusiaEventsPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        // Setup marker blocks are real world edits; restore them before
+        // anything else shuts down (D-A1). Leftovers that cannot be
+        // reverted now stay persisted and are reconciled next startup.
+        if (setupWizard != null) {
+            setupWizard.shutdown();
+        }
         if (speedbuilders != null) speedbuilders.stop();
         if (arenaRecovery != null) arenaRecovery.shutdown();
         if (outcomeService != null) {

@@ -58,8 +58,7 @@ public final class SetupWizard {
     private final Map<UUID, String> selectedElytraCheckpoints = new HashMap<>();
     private final Map<UUID, String> palettePages = new HashMap<>();
     private final Map<UUID, Long> paletteSwitchCooldowns = new HashMap<>();
-    private final Map<String, BlockData> originalBlocks = new HashMap<>();
-    private final Map<String, MarkerState> markerStates = new HashMap<>();
+    private final SetupMarkerTracker markerTracker;
     private final Map<UUID, List<SetupAction>> actionHistory = new HashMap<>();
     private final Map<UUID, List<Location>> visualOnlyMarkers = new HashMap<>();
 
@@ -75,6 +74,43 @@ public final class SetupWizard {
             inventorySnapshots.put(uuid, snapshot);
             pendingPersistedRestores.add(uuid);
         });
+        // Marker blocks persisted by a previous run belong to a setup
+        // session that no longer exists: restore the real arena blocks
+        // they replaced before anything else can see them (D-A1).
+        this.markerTracker = new SetupMarkerTracker(plugin);
+        int revertedMarkers = markerTracker.reconcilePersisted();
+        if (revertedMarkers > 0) {
+            plugin.getLogger().info("Reverted " + revertedMarkers
+                    + " setup marker block(s) left behind by an interrupted setup session.");
+        }
+    }
+
+    /**
+     * A staff disconnect mid-setup must not strand marker blocks in the
+     * world (D-A1): restore every block this player marked. The session
+     * itself survives a relog, as it did for the FIX-3 inventory snapshot —
+     * its map data was saved per click, and reopening setup re-marks the
+     * saved points from that data.
+     */
+    public void handleQuit(Player player) {
+        UUID uuid = player.getUniqueId();
+        List<SetupAction> history = actionHistory.get(uuid);
+        if (history != null) {
+            for (int i = history.size() - 1; i >= 0; i--) {
+                revertVisual(history.get(i).markerBlock());
+            }
+        }
+        List<Location> visuals = visualOnlyMarkers.get(uuid);
+        if (visuals != null) {
+            for (int i = visuals.size() - 1; i >= 0; i--) {
+                revertVisual(visuals.get(i));
+            }
+        }
+    }
+
+    /** Plugin disable is an exit path too: no marker may outlive the wizard (D-A1). */
+    public void shutdown() {
+        markerTracker.reconcilePersisted();
     }
 
     public void openPalette(Player player, EventType eventType, String mapId) {
@@ -370,9 +406,7 @@ public final class SetupWizard {
         blocks.add(location.clone());
         mapSetupService.save();
 
-        String key = blockKey(location);
-        originalBlocks.putIfAbsent(key, event.getBlockReplacedState().getBlockData().clone());
-        markerStates.put(key, new MarkerState(85, Material.GOLD_BLOCK));
+        markerTracker.captureOriginal(location, event.getBlockReplacedState().getBlockData(), 85, Material.GOLD_BLOCK);
         visualOnlyMarkers.computeIfAbsent(player.getUniqueId(), ignored -> new ArrayList<>()).add(location.clone());
         record(player, SetupAction.listLocation(SetupTool.CHECKPOINT_BLOCK, checkpointId, location.clone(), location.clone()));
 
@@ -958,11 +992,9 @@ public final class SetupWizard {
             map.spectatorSpawn(null);
             removedNames.add("spectator spawn");
         }
-        String key = blockKey(location);
-        BlockData original = originalBlocks.remove(key);
+        BlockData original = markerTracker.takeOriginal(location);
         if (original != null) {
             block.setBlockData(original, false);
-            markerStates.remove(key);
             removedNames.add("visual marker");
         }
         if (!removedNames.isEmpty()) {
@@ -1084,15 +1116,7 @@ public final class SetupWizard {
     }
 
     private void revertVisual(Location markerBlock) {
-        if (markerBlock == null || markerBlock.getWorld() == null) {
-            return;
-        }
-        String key = blockKey(markerBlock);
-        BlockData original = originalBlocks.remove(key);
-        markerStates.remove(key);
-        if (original != null) {
-            markerBlock.getBlock().setBlockData(original, false);
-        }
+        markerTracker.revert(markerBlock);
     }
 
     private void record(Player player, SetupAction action) {
@@ -1312,14 +1336,7 @@ public final class SetupWizard {
     }
 
     private void mark(Block block, Material material, int priority) {
-        String key = blockKey(block.getLocation());
-        MarkerState current = markerStates.get(key);
-        if (current != null && current.priority() > priority) {
-            return;
-        }
-        originalBlocks.putIfAbsent(key, block.getBlockData().clone());
-        markerStates.put(key, new MarkerState(priority, material));
-        block.setType(material, false);
+        markerTracker.mark(block, material, priority);
     }
 
     private void markVisualOnly(Player player, Location location, Material material, int priority) {
@@ -1451,10 +1468,6 @@ public final class SetupWizard {
         }
         return stored != null && (sameBlock(stored.clone().subtract(0.0D, 1.0D, 0.0D), clickedBlock)
                 || sameBlock(stored.clone().subtract(0.5D, 1.0D, 0.5D), clickedBlock));
-    }
-
-    private String blockKey(Location location) {
-        return location.getWorld().getUID() + ":" + location.getBlockX() + ":" + location.getBlockY() + ":" + location.getBlockZ();
     }
 
     private String nextId(String prefix, int start) {
@@ -1676,9 +1689,6 @@ public final class SetupWizard {
     }
 
     private record ToolSelection(SetupTool tool, String value) {
-    }
-
-    private record MarkerState(int priority, Material material) {
     }
 
     private record SetupAction(SetupTool tool, String key, Location previous, Location current, Location markerBlock,
