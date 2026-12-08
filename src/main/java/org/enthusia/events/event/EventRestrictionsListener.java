@@ -15,6 +15,7 @@ import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.inventory.CraftItemEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.PrepareItemCraftEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerBucketFillEvent;
@@ -24,6 +25,7 @@ import org.bukkit.event.player.PlayerBedEnterEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.inventory.ItemStack;
 import org.enthusia.events.EnthusiaEventsPlugin;
 
 import java.util.List;
@@ -150,14 +152,63 @@ public final class EventRestrictionsListener implements Listener {
         }
     }
 
+    /**
+     * Whether the crafting restriction applies to this player right now.
+     * Same population the original CraftItemEvent-only guard used: event
+     * players (participants and spectators) in any session phase, in every
+     * event type except SkyWars.
+     */
+    private boolean craftingBlocked(Player player) {
+        EventSession session = eventManager.session();
+        return session != null
+                && CraftingRestriction.craftingBlocked(
+                        eventManager.isEventPlayer(player.getUniqueId()), session.definition().type());
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onCraft(CraftItemEvent event) {
         if (!(event.getWhoClicked() instanceof Player player)) {
             return;
         }
-        EventSession session = eventManager.session();
-        if (session != null && eventManager.isEventPlayer(player.getUniqueId())
-                && session.definition().type() != EventType.SKYWARS) {
+        if (craftingBlocked(player)) {
+            event.setCancelled(true);
+            sendBlockedWarning(player, "blocked-crafting");
+        }
+    }
+
+    /**
+     * F-T3: cancelling CraftItemEvent alone did not stop the craft on the
+     * 2x2 inventory grid — the warning fired but the take still completed
+     * (live batch B, Fight 1v1 and Quake). The prepared result is therefore
+     * removed up front for blocked players: with no result in the slot
+     * there is nothing any take path (click, shift-click, recipe book) can
+     * complete, in the inventory grid and at a crafting table alike. This
+     * event fires on every matrix change, so it never sends the warning;
+     * the click/craft handlers below own the (cooldown-throttled) message.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
+    public void onPrepareCraft(PrepareItemCraftEvent event) {
+        for (var viewer : event.getViewers()) {
+            if (viewer instanceof Player player && craftingBlocked(player)) {
+                event.getInventory().setResult(new ItemStack(Material.AIR));
+                return;
+            }
+        }
+    }
+
+    /**
+     * F-T3: guard the take itself. Any click on the result slot of a
+     * crafting view (2x2 inventory grid or crafting table) is cancelled for
+     * blocked players, whatever the click type — a plain click, a
+     * shift-click mass craft, a number-key swap or the drop key all arrive
+     * here as clicks on the RESULT slot. This also covers a result that is
+     * already sitting in the slot (for example placed before the session
+     * started), which PrepareItemCraftEvent never re-fires for.
+     */
+    private void blockCraftingResultClick(InventoryClickEvent event, Player player) {
+        if (craftingBlocked(player)
+                && CraftingRestriction.isCraftingResultSlot(
+                        event.getView().getTopInventory().getType().name(), event.getSlotType().name())) {
             event.setCancelled(true);
             sendBlockedWarning(player, "blocked-crafting");
         }
@@ -370,6 +421,10 @@ public final class EventRestrictionsListener implements Listener {
         if (!(event.getWhoClicked() instanceof Player player)) {
             return;
         }
+        // F-T3: the crafting result-slot guard runs before every other
+        // branch (including the CTF branch's early return) so no event
+        // type can fall past it.
+        blockCraftingResultClick(event, player);
         EventSession session = eventManager.session();
         if (session != null
                 && session.definition().type() == EventType.CAPTURE_THE_FLAG
