@@ -54,6 +54,18 @@ public final class ChunkPreloader {
      */
     public static void runWhenLoaded(JavaPlugin plugin, World world, Collection<Long> chunkKeys,
                                      String description, Runnable action) {
+        runWhenLoaded(plugin, world, chunkKeys, description, action, () -> {
+        });
+    }
+
+    /**
+     * As {@link #runWhenLoaded(JavaPlugin, World, Collection, String, Runnable)},
+     * but {@code onFailure} also runs on the main thread when any chunk fails
+     * to load, so callers with a staff member waiting can tell them the work
+     * was skipped instead of leaving them guessing.
+     */
+    public static void runWhenLoaded(JavaPlugin plugin, World world, Collection<Long> chunkKeys,
+                                     String description, Runnable action, Runnable onFailure) {
         if (world == null || chunkKeys == null || chunkKeys.isEmpty()) {
             action.run();
             return;
@@ -67,6 +79,7 @@ public final class ChunkPreloader {
                     if (throwable != null) {
                         plugin.getLogger().warning("Could not load chunks for " + description + " in world "
                                 + world.getName() + ": " + throwable.getMessage());
+                        onFailure.run();
                         return;
                     }
                     action.run();

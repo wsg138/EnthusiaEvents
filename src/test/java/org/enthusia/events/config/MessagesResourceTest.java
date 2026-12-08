@@ -47,6 +47,7 @@ class MessagesResourceTest {
             "setup-progress-needed-header", "setup-progress-missing",
             "setup-progress-set-header", "setup-progress-set",
             "setup-wizard-opened",
+            "setup-chunk-not-loaded", "setup-markers-skipped",
             // Polish batch 2 (NOTICEABLE tier)
             "phase-idle", "phase-vote", "phase-join", "phase-countdown", "phase-prestart",
             "phase-active", "phase-trophy", "phase-cooldown",

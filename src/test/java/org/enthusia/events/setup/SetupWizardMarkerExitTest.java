@@ -72,6 +72,8 @@ class SetupWizardMarkerExitTest {
         when(block.getBlockData()).thenReturn(bedData);
         when(world.getBlockAt(anyInt(), anyInt(), anyInt())).thenReturn(block);
         when(world.getBlockAt(org.mockito.ArgumentMatchers.any(Location.class))).thenReturn(block);
+        // Warm-chunk default: the F-T2 guards only engage when this is false.
+        when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
         uuid = UUID.randomUUID();
         player = mock(Player.class);
         when(player.getUniqueId()).thenReturn(uuid);

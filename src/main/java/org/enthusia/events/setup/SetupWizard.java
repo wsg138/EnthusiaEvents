@@ -21,8 +21,10 @@ import org.enthusia.events.event.CuboidRegion;
 import org.enthusia.events.event.EventMap;
 import org.enthusia.events.event.EventType;
 import org.enthusia.events.event.MapSetupService;
+import org.enthusia.events.util.ChunkPreloader;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.ArrayList;
@@ -265,6 +267,15 @@ public final class SetupWizard {
         Optional<EventMap> mapOptional = mapSetupService.find(session.eventType(), session.mapId());
         if (mapOptional.isEmpty()) {
             plugin.messages().send(player, "setup-failed", Map.of("reason", "Map not found."));
+            return;
+        }
+        // The clicked block normally sits in a loaded chunk, but a tool
+        // that targets a neighbouring block (or a chunk that unloaded
+        // under the staff member) must never make applySelection read or
+        // write a block in a cold chunk: that load is synchronous and can
+        // wedge the server (F-T2). Save/cancel above stay reachable.
+        if (!SetupMarkerTracker.chunkLoaded(clickedBlock.getLocation())) {
+            plugin.messages().send(player, "setup-chunk-not-loaded");
             return;
         }
         applySelection(player, mapOptional.get(), clickedBlock, selection);
@@ -933,6 +944,13 @@ public final class SetupWizard {
         Block footBlock = clickedBed.getPart() == Bed.Part.FOOT
                 ? clickedBlock
                 : clickedBlock.getRelative(clickedBed.getFacing().getOppositeFace());
+        // A bed straddling a chunk border can have its foot in a chunk
+        // that is not loaded; reading it would load that chunk
+        // synchronously (F-T2).
+        if (!SetupMarkerTracker.chunkLoaded(footBlock.getLocation())) {
+            plugin.messages().send(player, "setup-chunk-not-loaded");
+            return;
+        }
         if (!(footBlock.getBlockData() instanceof Bed footBed)) {
             plugin.messages().send(player, "setup-failed", Map.of("reason", "The bed foot block could not be found."));
             return;
@@ -1339,43 +1357,100 @@ public final class SetupWizard {
         markerTracker.mark(block, material, priority);
     }
 
-    private void markVisualOnly(Player player, Location location, Material material, int priority) {
+    /** One existing-setup marker to draw, collected before any block is touched. */
+    private record PendingMark(Location location, Material material, int priority) {
+    }
+
+    private static void collectMark(List<PendingMark> marks, Location location, Material material, int priority) {
         if (location == null || location.getWorld() == null) {
             return;
         }
-        Block block = location.getBlock();
-        mark(block, material, priority);
-        visualOnlyMarkers.computeIfAbsent(player.getUniqueId(), ignored -> new ArrayList<>()).add(block.getLocation());
+        marks.add(new PendingMark(location.clone(), material, priority));
     }
 
     private void markExistingSetup(Player player, EventMap map) {
         visualOnlyMarkers.remove(player.getUniqueId());
+        // Collect every marker from the saved map data first: building the
+        // list touches no blocks, so it is safe on a cold world. Applying
+        // the marks is the chunk-sensitive part and happens in
+        // applyExistingMarks (F-T2).
+        List<PendingMark> marks = new ArrayList<>();
         if (map.region() != null) {
-            markVisualOnly(player, new Location(Bukkit.getWorld(map.region().worldName()), map.region().minX(), map.region().minY(), map.region().minZ()), Material.LIME_WOOL, 5);
-            markVisualOnly(player, new Location(Bukkit.getWorld(map.region().worldName()), map.region().maxX(), map.region().maxY(), map.region().maxZ()), Material.RED_WOOL, 5);
+            World regionWorld = Bukkit.getWorld(map.region().worldName());
+            collectMark(marks, new Location(regionWorld, map.region().minX(), map.region().minY(), map.region().minZ()), Material.LIME_WOOL, 5);
+            collectMark(marks, new Location(regionWorld, map.region().maxX(), map.region().maxY(), map.region().maxZ()), Material.RED_WOOL, 5);
         }
-        map.spawns().values().forEach(location -> markVisualOnly(player, markerBlockBelow(location), Material.DIAMOND_BLOCK, 5));
-        markVisualOnly(player, markerBlockBelow(map.spectatorSpawn()), Material.ENDER_CHEST, 5);
-        map.checkpoints().forEach((key, location) -> markVisualOnly(player, markerBlockBelow(location),
+        map.spawns().values().forEach(location -> collectMark(marks, markerBlockBelow(location), Material.DIAMOND_BLOCK, 5));
+        collectMark(marks, markerBlockBelow(map.spectatorSpawn()), Material.ENDER_CHEST, 5);
+        map.checkpoints().forEach((key, location) -> collectMark(marks, markerBlockBelow(location),
                 key.toLowerCase(Locale.ROOT).startsWith("finish") ? Material.EMERALD_BLOCK : Material.GOLD_BLOCK, 5));
         map.checkpointBlocks().values().forEach(locations ->
-                locations.forEach(location -> markVisualOnly(player, location, Material.GOLD_BLOCK, 5)));
+                locations.forEach(location -> collectMark(marks, location, Material.GOLD_BLOCK, 5)));
         map.points().forEach((key, location) -> {
             if (!key.toLowerCase(Locale.ROOT).startsWith("bed-")) {
-                markVisualOnly(player, location, pointMarker(key), 5);
+                collectMark(marks, location, pointMarker(key), 5);
             }
         });
-        map.chests().forEach((tier, locations) -> locations.forEach(location -> markVisualOnly(player, location, chestMarker(tier), 5)));
-        map.generators().forEach((type, locations) -> locations.forEach(location -> markVisualOnly(player, location, generatorMarker(type), 5)));
+        map.chests().forEach((tier, locations) -> locations.forEach(location -> collectMark(marks, location, chestMarker(tier), 5)));
+        map.generators().forEach((type, locations) -> locations.forEach(location -> collectMark(marks, location, generatorMarker(type), 5)));
         map.areas().forEach((key, area) -> {
             World world = Bukkit.getWorld(area.worldName());
             if (world == null) {
                 return;
             }
             Material marker = areaMarker(key);
-            markVisualOnly(player, new Location(world, area.minX(), area.minY(), area.minZ()), marker, 5);
-            markVisualOnly(player, new Location(world, area.maxX(), area.maxY(), area.maxZ()), marker, 5);
+            collectMark(marks, new Location(world, area.minX(), area.minY(), area.minZ()), marker, 5);
+            collectMark(marks, new Location(world, area.maxX(), area.maxY(), area.maxZ()), marker, 5);
         });
+        applyExistingMarks(player, marks);
+    }
+
+    /**
+     * Applies the palette-open markers without ever loading a chunk
+     * synchronously (F-T2: the old code read each marked block's data on
+     * the main thread, and a cold chunk needing a version upgrade wedged
+     * the server). Markers in already-loaded chunks are applied at once,
+     * exactly as before. Markers in cold chunks are grouped by chunk and
+     * applied when that chunk finishes loading asynchronously; a chunk
+     * that fails to load skips only its own markers and tells the staff
+     * member, and markers that arrive after the session has ended are
+     * dropped rather than placed with nobody set up to revert them (the
+     * tracker would still persist their originals, but a marker nobody
+     * asked for helps no one).
+     */
+    private void applyExistingMarks(Player player, List<PendingMark> marks) {
+        Map<World, Map<Long, List<PendingMark>>> coldByWorld = new LinkedHashMap<>();
+        for (PendingMark mark : marks) {
+            if (SetupMarkerTracker.chunkLoaded(mark.location())) {
+                applyMark(player, mark);
+            } else {
+                long chunkKey = ChunkPreloader.chunkKey(mark.location().getBlockX() >> 4, mark.location().getBlockZ() >> 4);
+                coldByWorld.computeIfAbsent(mark.location().getWorld(), ignored -> new LinkedHashMap<>())
+                        .computeIfAbsent(chunkKey, ignored -> new ArrayList<>())
+                        .add(mark);
+            }
+        }
+        coldByWorld.forEach((world, byChunk) -> byChunk.forEach((chunkKey, chunkMarks) ->
+                ChunkPreloader.runWhenLoaded(plugin, world, List.of(chunkKey),
+                        "setup markers for " + player.getName(),
+                        () -> {
+                            if (sessions.containsKey(player.getUniqueId())) {
+                                chunkMarks.forEach(mark -> applyMark(player, mark));
+                            }
+                        },
+                        () -> {
+                            if (player.isOnline()) {
+                                plugin.messages().send(player, "setup-markers-skipped",
+                                        Map.of("count", String.valueOf(chunkMarks.size())));
+                            }
+                        })));
+    }
+
+    private void applyMark(Player player, PendingMark mark) {
+        if (markerTracker.mark(mark.location(), mark.material(), mark.priority())) {
+            visualOnlyMarkers.computeIfAbsent(player.getUniqueId(), ignored -> new ArrayList<>())
+                    .add(mark.location().clone());
+        }
     }
 
     private Location markerBlockBelow(Location location) {
