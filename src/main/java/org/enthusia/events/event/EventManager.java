@@ -1,6 +1,7 @@
 package org.enthusia.events.event;
 
 import net.milkbowl.vault.economy.Economy;
+import net.milkbowl.vault.economy.EconomyResponse;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
@@ -99,7 +100,7 @@ public final class EventManager {
     private final LootTableService lootTableService;
     private final Queue<EventDefinition> queue = new ConcurrentLinkedQueue<>();
     private final Map<UUID, EventType> playerVotes = new ConcurrentHashMap<>();
-    private final Map<UUID, Long> allowedTeleports = new ConcurrentHashMap<>();
+    private final Map<UUID, AllowedTeleport> allowedTeleports = new ConcurrentHashMap<>();
     private final Map<String, String> runtimeScoreboardValues = new ConcurrentHashMap<>();
     private final Set<UUID> spawnLocked = ConcurrentHashMap.newKeySet();
     private final Queue<UUID> bracketQueue = new ArrayDeque<>();
@@ -129,6 +130,8 @@ public final class EventManager {
     };
     private Consumer<EventSession> gameplayPreStart = ignored -> {
     };
+    /** How far hub/trophy rules reach from the configured location while no region is set. */
+    private static final int UNSET_REGION_RADIUS = 48;
     private Consumer<Player> gameplayPlayerLeave = ignored -> {};
     public void gameplayPlayerLeave(Consumer<Player> callback) { gameplayPlayerLeave = callback; }
     public boolean isArenaResetting() { return arenaResetService != null && arenaResetService.isResetting(); }
@@ -206,7 +209,12 @@ public final class EventManager {
                 if (!economy.has(player, chargedCost)) {
                     return false;
                 }
-                economy.withdrawPlayer(player, chargedCost);
+                EconomyResponse charge = economy.withdrawPlayer(player, chargedCost);
+                if (charge == null || !charge.transactionSuccess()) {
+                    plugin.getLogger().warning("Start fee of " + MoneyFormat.format(chargedCost) + " for "
+                            + player.getName() + " could not be charged; the event was not started.");
+                    return false;
+                }
             }
         }
 
@@ -394,7 +402,7 @@ public final class EventManager {
                 || !session.participants().contains(target.getUniqueId())) {
             return false;
         }
-        allowTeleport(spectator.getUniqueId());
+        allowTeleport(spectator.getUniqueId(), target.getLocation());
         TeleportService.teleport(plugin, spectator, target.getLocation(), "spectator teleporter");
         return true;
     }
@@ -651,7 +659,7 @@ public final class EventManager {
         kitVotingItemsHandler.accept(player);
         Location waitingHub = session.waitingHub();
         if (waitingHub != null) {
-            allowTeleport(player.getUniqueId());
+            allowTeleport(player.getUniqueId(), waitingHub);
             TeleportService.teleport(plugin, player, waitingHub, "event waiting hub");
         }
         plugin.messages().send(player, "event-joined");
@@ -702,7 +710,7 @@ public final class EventManager {
         session.spectators().add(player.getUniqueId());
         markEventPlayer(player);
         player.setGameMode(GameMode.SPECTATOR);
-        allowTeleport(player.getUniqueId());
+        allowTeleport(player.getUniqueId(), map.spectatorSpawn());
         TeleportService.teleport(plugin, player, map.spectatorSpawn(), "event spectator spawn");
         equipSpectator(player);
         plugin.messages().send(player, "event-spectating");
@@ -711,17 +719,19 @@ public final class EventManager {
     }
 
     public boolean leave(Player player) {
-        if (session == null) {
+        // Leaving restores the saved inventory, and saved inventories outlive
+        // their event: only someone actually in the event may do it.
+        if (session == null || !isEventPlayer(player.getUniqueId())) {
             return false;
         }
         boolean wasParticipant = session.participants().remove(player.getUniqueId());
         plugin.recordSessionEvidence(session, "departure", player.getUniqueId());
         gameplayPlayerLeave.accept(player);
         session.spectators().remove(player.getUniqueId());
-        playerVotes.remove(player.getUniqueId());
+        forgetVote(player.getUniqueId());
         kitService.clearSelection(player.getUniqueId());
         cleanupBoatRacePlayer(player.getUniqueId());
-        allowTeleport(player.getUniqueId());
+        allowSnapshotTeleport(player.getUniqueId());
         cleanupEventInventory(player);
         restorePlayerState(player, false).thenAccept(restored -> Bukkit.getScheduler().runTask(plugin, () -> {
             if (restored) {
@@ -730,11 +740,13 @@ public final class EventManager {
         }));
         notifySessionPlayers("event-player-left", player.getName(), player.getUniqueId());
         if (wasParticipant) finishActiveWithdrawal(player.getUniqueId());
+        else forgetBracketMember(player.getUniqueId());
         return true;
     }
 
     private void finishActiveWithdrawal(UUID playerId) {
-        if (session == null || session.phase() != EventPhase.ACTIVE || handleBracketQuit(playerId)) return;
+        if (session == null || !isMatchPhase(session.phase()) || handleBracketQuit(playerId)
+                || session.phase() != EventPhase.ACTIVE) return;
         if (session.participants().isEmpty()) scheduleEndActiveEvent(List.copyOf(session.finalRankings()), 0L);
         else if (isLastPlayerStandingEvent(session.definition().type()) && session.participants().size() <= 1)
             scheduleEndActiveEvent(List.copyOf(session.participants()), 60L);
@@ -754,7 +766,7 @@ public final class EventManager {
         player.setGameMode(GameMode.SPECTATOR);
         EventMap map = session.selectedMap();
         if (map != null && map.spectatorSpawn() != null) {
-            allowTeleport(player.getUniqueId());
+            allowTeleport(player.getUniqueId(), map.spectatorSpawn());
             TeleportService.teleport(plugin, player, map.spectatorSpawn(), "finished spectator spawn");
         }
         equipSpectator(player);
@@ -782,7 +794,7 @@ public final class EventManager {
         player.setGameMode(GameMode.SPECTATOR);
         EventMap map = session.selectedMap();
         if (map != null && map.spectatorSpawn() != null) {
-            allowTeleport(player.getUniqueId());
+            allowTeleport(player.getUniqueId(), map.spectatorSpawn());
             TeleportService.teleport(plugin, player, map.spectatorSpawn(), "eliminated spectator spawn");
         }
         equipSpectator(player);
@@ -884,10 +896,10 @@ public final class EventManager {
             session.participants().remove(player.getUniqueId());
             session.spectators().remove(player.getUniqueId());
         }
-        playerVotes.remove(player.getUniqueId());
+        forgetVote(player.getUniqueId());
         kitService.clearSelection(player.getUniqueId());
         cleanupBoatRacePlayer(player.getUniqueId());
-        allowTeleport(player.getUniqueId());
+        allowSnapshotTeleport(player.getUniqueId());
         return restorePlayerState(player, false);
     }
 
@@ -936,7 +948,7 @@ public final class EventManager {
 
     public CompletableFuture<Boolean> emergencyRestore(Player player) {
         emergencyCleanupPlayer(player, true);
-        allowTeleport(player.getUniqueId());
+        allowSnapshotTeleport(player.getUniqueId());
         if (!snapshotService.hasSnapshot(player.getUniqueId())) {
             resetStuckMaxHealth(player);
             return CompletableFuture.completedFuture(false);
@@ -965,17 +977,21 @@ public final class EventManager {
         plugin.recordSessionEvidence(session, "departure", player.getUniqueId());
         gameplayPlayerLeave.accept(player);
         session.spectators().remove(player.getUniqueId());
-        playerVotes.remove(player.getUniqueId());
+        forgetVote(player.getUniqueId());
         cleanupBoatRacePlayer(player.getUniqueId());
         kitService.clearSelection(player.getUniqueId());
         allowedTeleports.remove(player.getUniqueId());
         spawnLocked.remove(player.getUniqueId());
         restoreScoreboard(player);
         unmarkEventPlayer(player);
-        if (wasParticipant && session.phase() == EventPhase.ACTIVE) {
-            if (handleBracketQuit(player.getUniqueId())) {
-                return;
-            }
+        if (!wasParticipant) {
+            forgetBracketMember(player.getUniqueId());
+            return;
+        }
+        if (isMatchPhase(session.phase()) && handleBracketQuit(player.getUniqueId())) {
+            return;
+        }
+        if (session.phase() == EventPhase.ACTIVE) {
             if (session.participants().isEmpty()) {
                 cancelTask();
                 scheduleEndActiveEvent(List.of(), 0L);
@@ -985,10 +1001,35 @@ public final class EventManager {
         }
     }
 
+    /** Bracket matches are drawn during PRESTART, so contestants can already withdraw then. */
+    private static boolean isMatchPhase(EventPhase phase) {
+        return phase == EventPhase.PRESTART || phase == EventPhase.ACTIVE;
+    }
+
+    /**
+     * Drops a departed player from their teammates' roster. The winning roster
+     * is re-entered into the event after a match, so a player who left (alive
+     * or already knocked out) must not still be listed on it: their real
+     * inventory is back and the next match would clear it.
+     */
+    private void removeFromTeammateRosters(UUID departed) {
+        bracketTeamByPlayer.replaceAll((member, team) -> member.equals(departed) || !team.contains(departed)
+                ? team
+                : team.stream().filter(uuid -> !uuid.equals(departed)).toList());
+    }
+
+    /** A knocked-out bracket player left the event entirely; their team plays on without them. */
+    private void forgetBracketMember(UUID departed) {
+        removeFromTeammateRosters(departed);
+        bracketTeamByPlayer.remove(departed);
+        bracketContestants.remove(departed);
+    }
+
     private boolean handleBracketQuit(UUID quitter) {
         if (session == null || !isBracketEvent(session.definition().type())) {
             return false;
         }
+        removeFromTeammateRosters(quitter);
         bracketQueue.remove(quitter);
         bracketTeamQueue.forEach(team -> team.remove(quitter));
         bracketTeamQueue.removeIf(List::isEmpty);
@@ -1033,10 +1074,12 @@ public final class EventManager {
                 .orElse(List.of());
         bracketContestants.clear();
         List<UUID> onlineWinners = winningTeam.stream()
-                .filter(session.participants()::contains)
-                .filter(uuid -> Bukkit.getPlayer(uuid) != null)
+                .filter(uuid -> isEventPlayer(uuid) && Bukkit.getPlayer(uuid) != null)
                 .toList();
         if (!onlineWinners.isEmpty()) {
+            // A knocked-out teammate advances too, exactly as after a normal win.
+            session.participants().addAll(onlineWinners);
+            onlineWinners.forEach(session.spectators()::remove);
             registerBracketTeam(onlineWinners);
             bracketTeamQueue.add(new ArrayList<>(onlineWinners));
             onlineWinners.forEach(this::prepareBracketWinnerForNextMatch);
@@ -1062,7 +1105,7 @@ public final class EventManager {
                 if (!player.isOnline() || !snapshotService.hasUnrestoredSnapshot(player.getUniqueId()) || isEventPlayer(player.getUniqueId())) {
                     return;
                 }
-                allowTeleport(player.getUniqueId());
+                allowSnapshotTeleport(player.getUniqueId());
                 restorePlayerState(player, false).thenAccept(restored -> Bukkit.getScheduler().runTask(plugin, () -> {
                     if (restored) {
                         plugin.messages().send(player, "event-restored-on-join");
@@ -1082,6 +1125,14 @@ public final class EventManager {
         }
         session.votes().computeIfPresent(type, (key, value) -> value + 1);
         playConfiguredSound(player, "sounds.vote-cast");
+    }
+
+    /** A departing player takes their vote with them, so rejoining cannot stack votes. */
+    private void forgetVote(UUID uuid) {
+        EventType previous = playerVotes.remove(uuid);
+        if (previous != null && session != null && session.phase() == EventPhase.VOTE) {
+            session.votes().computeIfPresent(previous, (key, value) -> Math.max(0, value - 1));
+        }
     }
 
     private EventSession newSession(EventDefinition definition, EventPhase phase) {
@@ -1139,7 +1190,7 @@ public final class EventManager {
                     player.setGameMode(GameMode.SURVIVAL);
                     player.setAllowFlight(false);
                     player.setFlying(false);
-                    allowTeleport(uuid);
+                    allowTeleport(uuid, trophyRoom);
                     TeleportService.teleport(plugin, player, trophyRoom, "event trophy room");
                     // Say what this room is and how long it lasts; players
                     // used to be teleported here in silence (audit D5).
@@ -1225,6 +1276,7 @@ public final class EventManager {
         cancelPreStartTask();
         cancelRaceFinishTask();
         spawnLocked.clear();
+        boolean stoppedSession = session != null;
         if (session != null) {
             boolean privateSession = session.privateSession();
             if (session.phase() != EventPhase.ACTIVE && session.phase() != EventPhase.TROPHY) {
@@ -1242,6 +1294,9 @@ public final class EventManager {
         runtimeScoreboardValues.clear();
         allowedTeleports.clear();
         kitService.clearSelections();
+        if (stoppedSession) {
+            startNextQueuedEvent();
+        }
     }
 
     public boolean advancePhase() {
@@ -1341,16 +1396,33 @@ public final class EventManager {
         return configuredRegion("locations.trophy-room-region");
     }
 
-    public boolean canExitByTeleport(UUID uuid) {
-        Long expiresAt = allowedTeleports.get(uuid);
-        if (expiresAt == null) {
+    /** The hub region, or a box around the hub location while no region is set. Null when neither is. */
+    public CuboidRegion waitingHubArea() {
+        CuboidRegion region = waitingHubRegion();
+        return region != null ? region : CuboidRegion.around(waitingHubLocation(), UNSET_REGION_RADIUS);
+    }
+
+    /** The trophy room region, or a box around its location while no region is set. Null when neither is. */
+    public CuboidRegion trophyRoomArea() {
+        CuboidRegion region = trophyRoomRegion();
+        return region != null ? region : CuboidRegion.around(trophyRoomLocation(), UNSET_REGION_RADIUS);
+    }
+
+    /**
+     * Whether this teleport is one the plugin itself just issued. The
+     * destination must match: a bare time window would also let through any
+     * /home or /spawn that finished its warmup shortly after an event teleport.
+     */
+    public boolean canExitByTeleport(UUID uuid, Location to) {
+        AllowedTeleport allowed = allowedTeleports.get(uuid);
+        if (allowed == null) {
             return false;
         }
-        if (expiresAt < System.currentTimeMillis()) {
+        if (allowed.expiresAtMillis() < System.currentTimeMillis()) {
             allowedTeleports.remove(uuid);
             return false;
         }
-        return true;
+        return allowed.matches(to);
     }
 
     /** When the next scheduled vote opens (top of the next hour, plus the configured vote second). */
@@ -1744,7 +1816,7 @@ public final class EventManager {
                     Map.Entry<String, Location> spawn = spawns.get(index % spawns.size());
                     session.teams().put(uuid, teamFromSpawnKey(spawn.getKey(), index));
                     prepareActivePlayer(player, session.definition().type());
-                    allowTeleport(uuid);
+                    allowTeleport(uuid, spawn.getValue());
                     teleports.add(TeleportService.teleport(plugin, player, spawn.getValue(), "event spawn").thenApply(success -> {
                         if (success && session != null && session.definition().type() == EventType.BOAT_RACE && boatRaceService != null) {
                             Bukkit.getScheduler().runTask(plugin, () -> boatRaceService.mountPlayer(player, spawn.getValue()));
@@ -2125,6 +2197,7 @@ public final class EventManager {
         cancelTask();
         cancelActiveTask();
         cancelPreStartTask();
+        startNextQueuedEvent();
     }
 
     private boolean hasEnoughPlayersForStart() {
@@ -2282,7 +2355,12 @@ public final class EventManager {
         kitService.clearSelections();
         cancelActiveTask();
         cancelPreStartTask();
-        EventDefinition queued = queue.poll();
+        startNextQueuedEvent();
+    }
+
+    private void startNextQueuedEvent() {
+        // Stopping also runs during server shutdown, when nothing can be scheduled.
+        EventDefinition queued = plugin.isEnabled() ? queue.poll() : null;
         if (queued != null) {
             Bukkit.getScheduler().runTaskLater(plugin, () -> startQueuedEvent(queued),
                     plugin.getConfig().getLong("schedule.queue-delay-seconds", 30L) * 20L);
@@ -2299,6 +2377,7 @@ public final class EventManager {
             return;
         }
         if (definition == null || isEventDisabled(definition.type()) || mapSetupService.usableMapsFor(definition.type()).isEmpty()) {
+            startNextQueuedEvent();
             return;
         }
         resetRuntimeServices();
@@ -2317,7 +2396,7 @@ public final class EventManager {
         for (UUID uuid : List.copyOf(uuids)) {
             Player player = Bukkit.getPlayer(uuid);
             if (player != null) {
-                allowTeleport(uuid);
+                allowSnapshotTeleport(uuid);
                 cleanupEventInventory(player);
                 restorePlayerState(player, false);
             }
@@ -2330,7 +2409,7 @@ public final class EventManager {
             if (player == null) {
                 continue;
             }
-            allowTeleport(uuid);
+            allowSnapshotTeleport(uuid);
             cleanupEventInventory(player);
             emergencyCleanupPlayer(player, false);
             boolean restored = snapshotService.restoreSynchronously(player, false);
@@ -2392,7 +2471,7 @@ public final class EventManager {
             resetStuckMaxHealth(player);
         }
         if (clearMarkers) {
-            playerVotes.remove(uuid);
+            forgetVote(uuid);
             kitService.clearSelection(uuid);
             allowedTeleports.remove(uuid);
             spawnLocked.remove(uuid);
@@ -2433,7 +2512,7 @@ public final class EventManager {
         if (fallback == null) {
             fallback = player.getWorld().getSpawnLocation();
         }
-        allowTeleport(player.getUniqueId());
+        allowTeleport(player.getUniqueId(), fallback);
         TeleportService.teleport(plugin, player, fallback, "emergency restore fallback");
     }
 
@@ -2447,8 +2526,7 @@ public final class EventManager {
         if (reward <= 0.0D) {
             return;
         }
-        List<UUID> winners = (finished.definition().type() == EventType.CAPTURE_THE_FLAG
-                || finished.definition().type() == EventType.CAPTURE_PLAYERS)
+        List<UUID> winners = paysWholeTeam(finished.definition().type())
                 ? finished.finalRankings()
                 : List.of(finished.finalRankings().getFirst());
         for (UUID winner : winners) {
@@ -2463,6 +2541,13 @@ public final class EventManager {
                 plugin.messages().send(online, "event-winner-paid", Map.of("amount", MoneyFormat.format(reward)));
             }
         }
+    }
+
+    private boolean paysWholeTeam(EventType type) {
+        return type == EventType.CAPTURE_THE_FLAG
+                || type == EventType.CAPTURE_PLAYERS
+                || type == EventType.BEDWARS
+                || isTeamBracketEvent(type);
     }
 
     private void broadcastEventResult(EventSession finished) {
@@ -2633,6 +2718,8 @@ public final class EventManager {
                         endActiveEvent(ctfTimerWinners(session));
                     } else if (session.definition().type() == EventType.CAPTURE_PLAYERS) {
                         endActiveEvent(capturePlayersTimerWinners(session));
+                    } else if (isBracketEvent(session.definition().type())) {
+                        expireBracketMatch();
                     } else {
                         endActiveEvent(List.copyOf(session.finalRankings()));
                     }
@@ -2720,7 +2807,7 @@ public final class EventManager {
         if (player == null || destination == null || session == null || session.phase() != EventPhase.ACTIVE
                 || !session.participants().contains(player.getUniqueId())) return false;
         if (!gameDestinationAllowed(destination)) return false;
-        allowTeleport(player.getUniqueId());
+        allowTeleport(player.getUniqueId(), destination);
         return player.teleport(destination);
     }
 
@@ -2729,8 +2816,32 @@ public final class EventManager {
         return map != null && map.region() != null && map.region().contains(destination);
     }
 
-    private void allowTeleport(UUID uuid) {
-        allowedTeleports.put(uuid, System.currentTimeMillis() + 10_000L);
+    private void allowTeleport(UUID uuid, Location destination) {
+        if (destination == null) {
+            allowedTeleports.remove(uuid);
+            return;
+        }
+        allowedTeleports.put(uuid, new AllowedTeleport(destination.clone(), System.currentTimeMillis() + 10_000L));
+    }
+
+    private void allowSnapshotTeleport(UUID uuid) {
+        allowTeleport(uuid, snapshotService.snapshotLocation(uuid));
+    }
+
+    /** One plugin-issued teleport: only a move to this destination is exempt from the event restrictions. */
+    private record AllowedTeleport(Location destination, long expiresAtMillis) {
+        private static final double TOLERANCE_SQUARED = 4.0D;
+
+        boolean matches(Location to) {
+            if (to == null || to.getWorld() == null || destination.getWorld() == null
+                    || !to.getWorld().getName().equals(destination.getWorld().getName())) {
+                return false;
+            }
+            double dx = to.getX() - destination.getX();
+            double dy = to.getY() - destination.getY();
+            double dz = to.getZ() - destination.getZ();
+            return dx * dx + dy * dy + dz * dz <= TOLERANCE_SQUARED;
+        }
     }
 
     private void markEventPlayer(Player player) {
@@ -2798,13 +2909,7 @@ public final class EventManager {
         bracketContestants.clear();
         session.participants().remove(loser.getUniqueId());
         session.recordPlacement(loser.getUniqueId(), session.participants().size());
-        session.spectators().add(loser.getUniqueId());
-        loser.getInventory().clear();
-        loser.getInventory().setArmorContents(null);
-        loser.getInventory().setItemInOffHand(null);
-        loser.setGameMode(GameMode.SPECTATOR);
-        sendEliminationMessage(loser, reason);
-        equipSpectator(loser);
+        moveToBracketSpectators(loser, reason);
 
         Player winner = winnerId == null ? null : Bukkit.getPlayer(winnerId);
         if (winnerId != null && session.participants().contains(winnerId)) {
@@ -2823,6 +2928,40 @@ public final class EventManager {
         return true;
     }
 
+    /** The clock covers one match: a match nobody won in time knocks out both sides and the bracket plays on. */
+    private void expireBracketMatch() {
+        if (bracketContestants.isEmpty()) {
+            return; // Between matches; the next draw starts its own clock.
+        }
+        if (bracketQueue.isEmpty() && bracketTeamQueue.isEmpty()) {
+            endActiveEvent(List.of());
+            return;
+        }
+        List<UUID> expired = List.copyOf(bracketContestants);
+        bracketContestants.clear();
+        session.participants().removeAll(expired);
+        messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW
+                + "Time is up. Nobody won this bracket match, so both sides are out.");
+        for (UUID uuid : expired) {
+            session.recordPlacement(uuid, session.participants().size());
+            Player player = Bukkit.getPlayer(uuid);
+            if (player != null && !session.spectators().contains(uuid)) {
+                moveToBracketSpectators(player, "ran out of time");
+            }
+        }
+        scheduleNextBracketMatch();
+    }
+
+    private void moveToBracketSpectators(Player loser, String reason) {
+        session.spectators().add(loser.getUniqueId());
+        loser.getInventory().clear();
+        loser.getInventory().setArmorContents(null);
+        loser.getInventory().setItemInOffHand(null);
+        loser.setGameMode(GameMode.SPECTATOR);
+        sendEliminationMessage(loser, reason);
+        equipSpectator(loser);
+    }
+
     private void scheduleNextBracketMatch() {
         cancelBracketTask();
         long delay = Math.max(1L, plugin.getConfig().getLong("brackets.match-delay-seconds", 3L)) * 20L;
@@ -2833,6 +2972,11 @@ public final class EventManager {
     }
 
     private void startNextBracketMatch() {
+        if (session != null && session.phase() == EventPhase.PRESTART && isBracketEvent(session.definition().type())) {
+            // A contestant withdrew during the countdown; draw the next match once the event is live.
+            scheduleNextBracketMatch();
+            return;
+        }
         if (session == null || session.phase() != EventPhase.ACTIVE || !isBracketEvent(session.definition().type())) {
             return;
         }
@@ -2858,6 +3002,7 @@ public final class EventManager {
                 : List.copyOf(session.selectedMap().spawns().entrySet());
         prepareBracketPlayer(first, spawns.isEmpty() ? null : spawns.get(0).getValue(), 0);
         prepareBracketPlayer(second, spawns.size() < 2 ? (spawns.isEmpty() ? null : spawns.get(0).getValue()) : spawns.get(1).getValue(), 1);
+        scheduleActiveTimer(session.definition().type());
         Player firstPlayer = Bukkit.getPlayer(first);
         Player secondPlayer = Bukkit.getPlayer(second);
         if (firstPlayer != null && secondPlayer != null) {
@@ -2874,7 +3019,7 @@ public final class EventManager {
         prepareActivePlayer(player, session.definition().type());
         session.teams().put(uuid, String.valueOf(teamIndex + 1));
         if (spawn != null) {
-            allowTeleport(uuid);
+            allowTeleport(uuid, spawn);
             TeleportService.teleport(plugin, player, spawn, "bracket match spawn");
         }
         player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 0.9F, 1.4F);
@@ -2923,6 +3068,9 @@ public final class EventManager {
         prepareBracketTeam(firstTeam, spawns, 0);
         prepareBracketTeam(secondTeam, spawns, 1);
         prepareWaitingBracketPlayers();
+        if (session.phase() == EventPhase.ACTIVE) {
+            scheduleActiveTimer(session.definition().type());
+        }
         messageEventPlayers(plugin.messages().prefix() + ChatColor.YELLOW
                 + teamNames(firstTeam) + " vs " + teamNames(secondTeam) + ".");
     }
@@ -2930,13 +3078,7 @@ public final class EventManager {
     private boolean handleTeamBracketElimination(Player loser, String reason) {
         List<UUID> losingTeam = bracketTeamByPlayer.getOrDefault(loser.getUniqueId(), List.of(loser.getUniqueId()));
         session.participants().remove(loser.getUniqueId());
-        session.spectators().add(loser.getUniqueId());
-        loser.getInventory().clear();
-        loser.getInventory().setArmorContents(null);
-        loser.getInventory().setItemInOffHand(null);
-        loser.setGameMode(GameMode.SPECTATOR);
-        sendEliminationMessage(loser, reason);
-        equipSpectator(loser);
+        moveToBracketSpectators(loser, reason);
 
         boolean teammateAlive = losingTeam.stream()
                 .filter(uuid -> !uuid.equals(loser.getUniqueId()))
@@ -2957,7 +3099,7 @@ public final class EventManager {
                 .orElse(List.of());
         bracketContestants.clear();
         List<UUID> onlineWinners = winningTeam.stream()
-                .filter(uuid -> Bukkit.getPlayer(uuid) != null)
+                .filter(uuid -> isEventPlayer(uuid) && Bukkit.getPlayer(uuid) != null)
                 .toList();
         if (!onlineWinners.isEmpty()) {
             registerBracketTeam(onlineWinners);

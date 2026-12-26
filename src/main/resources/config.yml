@@ -109,19 +109,25 @@ restrictions:
     - warp
     - rtp
     - back
+    - tpyes
+    - bed
+    - anchor
+    - top
   # Keep participants inside the event: no teleports out, no portals.
   block-teleports: true
   block-portals: true
   # Confine players to the waiting hub / trophy room during those phases.
+  # Set a region for both: without one, hub and trophy protection covers the
+  # 48 blocks around the location.
   lock-waiting-hub: true
   lock-trophy-room: true
   # Players with the admin permission may bypass the restrictions above.
   allow-admin-bypass: true
 
 reset:
-  # Arena reset safety valve: a session never tracks more changed blocks
-  # than this. Raising it costs memory and reset time after big events.
-  max-blocks-per-session: 50000
+  # Changed blocks put back per server tick after an event (minimum 100).
+  # Larger resets are spread over several ticks so they do not freeze the server.
+  max-blocks-per-tick: 2000
   # Also track block changes caused by physics (flowing water, falling sand).
   track-physics: false
 
@@ -269,6 +275,8 @@ horse-race:
   respawn-height-offset: 2.5
 
 brackets:
+  # Each match gets the event's full active-phase-seconds. If nobody wins in
+  # time, both sides are out and the bracket plays on.
   # Pause between bracket matches (Fight/Sumo tournaments).
   match-delay-seconds: 3
 
